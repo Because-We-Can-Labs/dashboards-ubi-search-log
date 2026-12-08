@@ -1,0 +1,58 @@
+name: build
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write # attach the zip to releases
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        # one zip per Dashboards version: a plugin only loads on the exact version it was built for
+        osd_version: ['3.10.0']
+    env:
+      OSD_VERSION: ${{ matrix.osd_version }}
+      OSD_DIR: ${{ github.workspace }}/OpenSearch-Dashboards
+    steps:
+      - name: Check out OpenSearch Dashboards ${{ matrix.osd_version }}
+        uses: actions/checkout@v4
+        with:
+          repository: opensearch-project/OpenSearch-Dashboards
+          ref: ${{ matrix.osd_version }}
+          path: OpenSearch-Dashboards
+
+      - name: Check out the plugin
+        uses: actions/checkout@v4
+        with:
+          path: plugin
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: OpenSearch-Dashboards/.nvmrc
+
+      - name: Bootstrap Dashboards
+        working-directory: OpenSearch-Dashboards
+        run: |
+          npm i -g yarn@1.22.22
+          yarn osd bootstrap
+
+      - name: Test, type-check and build
+        run: plugin/build.sh
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ubiSearchLog-${{ matrix.osd_version }}
+          path: plugin/build/ubiSearchLog-${{ matrix.osd_version }}.zip
+
+      - name: Attach to the release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: plugin/build/ubiSearchLog-${{ matrix.osd_version }}.zip
