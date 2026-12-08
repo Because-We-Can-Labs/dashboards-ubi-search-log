@@ -50,6 +50,8 @@ import {
   KeyedProvider,
   KeySource,
   KeyStatus,
+  LtrModel,
+  LtrResponse,
   PAGE_SIZES,
   SegmentSettings,
   segmentSummaries,
@@ -89,7 +91,7 @@ const INDEX_FIELDS: Array<{ key: keyof Indices; label: string; help: string }> =
   {
     key: 'docs_index',
     label: 'Documents index',
-    help: 'Your product catalog: the LLM judge reads what each result is here, since UBI only stores ids.',
+    help: 'Your product catalog, since UBI only stores ids: product names in a search, LTR scores by feature and the LLM judge read it.',
   },
   {
     key: 'docs_id_field',
@@ -99,7 +101,7 @@ const INDEX_FIELDS: Array<{ key: keyof Indices; label: string; help: string }> =
   {
     key: 'docs_fields',
     label: 'Document text fields',
-    help: 'Comma-separated fields the judge is shown for each result, e.g. title,description.',
+    help: 'Comma-separated fields that name each result in a search and for the judge, e.g. title,description.',
   },
 ];
 
@@ -496,6 +498,26 @@ function JudgeTab({
   );
 }
 
+// read-only: the models in the opensearch-ltr feature store
+function LtrTab({ models }: { models: LtrModel[] }) {
+  return (
+    <>
+      <EuiSpacer size="m" />
+      <EuiBasicTable
+        tableCaption="Learning to Rank models"
+        items={models}
+        noItemsMessage="No models in the LTR feature store."
+        columns={[
+          { field: 'name', name: 'Model' },
+          { field: 'feature_set', name: 'Feature set' },
+          { name: 'Features', render: (m: LtrModel) => m.features.join(', ') },
+          { field: 'type', name: 'Type' },
+        ]}
+      />
+    </>
+  );
+}
+
 // a tab whose fields are invalid is marked, since its errors are hidden while another tab is open
 const tabName = (label: string, problems: string[]) =>
   problems.length ? (
@@ -519,6 +541,12 @@ export function SettingsModal({ http, notifications, range, onClose, onSaved }: 
   const [keys, setKeys] = useState<KeyStatus>({ anthropic: null, openai: null, typesafe: null });
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [ltr, setLtr] = useState<LtrResponse | null>(null);
+
+  useEffect(() => {
+    // no LTR tab when this fails: the other settings don't depend on it
+    http.get<LtrResponse>(`${API_BASE}/ltr`).then(setLtr, () => setLtr(null));
+  }, [http]);
 
   useEffect(() => {
     http
@@ -617,6 +645,9 @@ export function SettingsModal({ http, notifications, range, onClose, onSaved }: 
                   />
                 ),
               },
+              ...(ltr?.installed
+                ? [{ id: 'ltr', name: 'LTR', content: <LtrTab models={ltr.models} /> }]
+                : []),
             ]}
           />
         )}
