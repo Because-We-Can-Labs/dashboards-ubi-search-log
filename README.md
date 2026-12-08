@@ -78,6 +78,10 @@ contains it, only whether one is stored. It is **not encrypted**, so restrict re
 index. A provider without a stored key falls back to the `UBI_JUDGE_API_KEY` environment variable
 of Dashboards.
 
+## Decisions
+
+Why things are the way they are: [docs/adr](docs/adr/README.md).
+
 ## License
 
 Apache-2.0, see [LICENSE](LICENSE) and [NOTICE](NOTICE).
