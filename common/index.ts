@@ -7,17 +7,22 @@ export const PLUGIN_ID = 'ubiSearchLog';
 export const PLUGIN_NAME = 'UBI Search Log';
 export const API_BASE = '/api/ubi_search_log';
 
-export const JUDGE_PROVIDERS = ['anthropic', 'bedrock', 'openai', 'typesafe'] as const;
+export const JUDGE_PROVIDERS = ['anthropic', 'openai', 'typesafe'] as const;
 export type JudgeProvider = (typeof JUDGE_PROVIDERS)[number];
-// the judge's API key is never stored or sent to the browser: Dashboards reads it from this env var
+// every provider takes an API key
+export const KEYED_PROVIDERS = JUDGE_PROVIDERS;
+export type KeyedProvider = JudgeProvider;
+// used for any provider without a stored key
 export const JUDGE_API_KEY_ENV = 'UBI_JUDGE_API_KEY';
+/** Where a provider's key comes from; keys themselves never go back to the browser. */
+export type KeySource = 'stored' | 'env' | null;
+export type KeyStatus = Record<KeyedProvider, KeySource>;
 
 export interface JudgeSettings {
   enabled: boolean;
   provider: JudgeProvider;
   model: string;
-  base_url: string; // openai-compatible endpoints only
-  region: string; // bedrock only
+  base_url: string; // openai only: the OpenAI API or a compatible one (Ollama, vLLM…)
   scale: JudgeScale;
   prompt: string; // {query}, {results} and {scale} are filled in per search
   // typesafe (Jev) only: a grade whose probability is below this leaves the result unjudged
@@ -87,9 +92,8 @@ Answer with one grade per result, in the order given, and a short justification 
 export const DEFAULT_JUDGE_SETTINGS: JudgeSettings = {
   enabled: false,
   provider: 'anthropic',
-  model: 'claude-sonnet-5-5',
-  base_url: '',
-  region: 'us-east-1',
+  model: 'claude-opus-5-5',
+  base_url: 'https://api.openai.com/v1',
   scale: 'esci',
   prompt: DEFAULT_JUDGE_PROMPT,
   min_confidence: 0, // 0 keeps every grade; TypeSafe's docs route answers below 0.67 to a human
@@ -97,20 +101,182 @@ export const DEFAULT_JUDGE_SETTINGS: JudgeSettings = {
 
 /** Problems that make the settings unusable, empty when they are fine. */
 export function validateJudgeSettings(s: JudgeSettings): string[] {
+  if (!s.enabled) return []; // a disabled judge is never used, and its fields are hidden
   const errors: string[] = [];
   if (!JUDGE_PROVIDERS.includes(s.provider)) errors.push(`unknown provider ${s.provider}`);
   if (!s.model.trim()) errors.push('model is required');
   if (s.provider === 'openai' && !/^https?:\/\/\S+$/.test(s.base_url))
     errors.push('base URL must be an http(s) URL');
-  if (s.provider === 'bedrock' && !/^[a-z]{2}(-[a-z]+)+-\d$/.test(s.region))
-    errors.push('region looks wrong (e.g. eu-west-1)');
-  if (!(s.min_confidence >= 0 && s.min_confidence <= 1))
+  if (s.provider === 'typesafe' && !(s.min_confidence >= 0 && s.min_confidence <= 1))
     errors.push('confidence threshold must be between 0 and 1');
   if (!JUDGE_SCALE_IDS.includes(s.scale)) errors.push(`unknown scale ${s.scale}`);
   for (const p of ['{query}', '{results}', '{scale}'])
     if (!s.prompt.includes(p)) errors.push(`prompt must contain ${p}`);
   return errors;
 }
+
+export const docsFields = (s: Indices) =>
+  s.docs_fields
+    .split(',')
+    .map((f) => f.trim())
+    .filter(Boolean);
+
+// ---- running the judge ----
+
+/** What one judgment says about a result; relevance null = judged, but not confidently. */
+export interface JudgmentInfo {
+  relevance: number | null; // 0-3, the scale nDCG uses
+  source: 'click' | 'llm';
+  grade?: number | null; // llm: on its own scale
+  scale?: JudgeScale;
+  model?: string;
+  reason?: string;
+  confidence?: number;
+}
+
+export const maxGrade = (scale: JudgeScale) => JUDGE_SCALES[scale].grades[0].value;
+
+/**
+ * A grade as 0-3, the range of the click judgments, so nDCG can use both: binary 1 -> 3,
+ * WANDS 1 -> 2 (1.5 rounded), ESCI unchanged.
+ */
+export const toRelevance = (grade: number, scale: JudgeScale) =>
+  Math.round((grade * 3) / maxGrade(scale));
+
+/** The results as the judge reads them: one numbered line each. */
+export const resultsText = (texts: string[]) => texts.map((t, i) => `[${i + 1}] ${t}`).join('\n');
+
+// appended to every LLM prompt; the structured-output schema below enforces it where supported
+const ANSWER_FORMAT =
+  '\n\nReturn JSON: {"grades": [{"result": <result number>, "grade": <grade number>, "reason": "<one sentence>"}]}, ' +
+  'one entry for every result.';
+
+/** The prompt with {query}, {results} and {scale} filled in. */
+export const fillPrompt = (s: JudgeSettings, query: string, texts: string[]) =>
+  s.prompt
+    .split('{query}')
+    .join(query)
+    .split('{results}')
+    .join(resultsText(texts))
+    .split('{scale}')
+    .join(scaleText(s.scale));
+
+/** What an LLM judge is sent: the filled prompt plus the answer format. */
+export const judgePrompt = (s: JudgeSettings, query: string, texts: string[]) =>
+  fillPrompt(s, query, texts) + ANSWER_FORMAT;
+
+export const JUDGE_OUTPUT_SCHEMA = {
+  type: 'object',
+  properties: {
+    grades: {
+      type: 'array',
+      items: {
+        type: 'object',
+        properties: {
+          result: { type: 'integer' },
+          grade: { type: 'integer' },
+          reason: { type: 'string' },
+        },
+        required: ['result', 'grade', 'reason'],
+        additionalProperties: false,
+      },
+    },
+  },
+  required: ['grades'],
+  additionalProperties: false,
+};
+
+export interface Graded {
+  grade: number | null; // null: below the confidence threshold
+  reason?: string;
+  confidence?: number;
+}
+
+/**
+ * Checks an LLM answer: exactly one grade from the scale for each of the n results.
+ * Throws on anything else, so a bad answer judges nothing rather than something wrong.
+ */
+export function readGrades(answer: unknown, n: number, scale: JudgeScale): Graded[] {
+  const allowed = new Set<number>(JUDGE_SCALES[scale].grades.map((g) => g.value));
+  const grades = (answer as { grades?: unknown } | null)?.grades;
+  if (!Array.isArray(grades)) throw new Error('answer has no grades list');
+  const out: Array<Graded | undefined> = new Array(n).fill(undefined);
+  for (const g of grades as Array<{ result?: unknown; grade?: unknown; reason?: unknown }>) {
+    const r = g?.result;
+    if (typeof r !== 'number' || !Number.isInteger(r) || r < 1 || r > n)
+      throw new Error(`grade for unknown result ${String(r)}`);
+    if (out[r - 1]) throw new Error(`result ${r} graded twice`);
+    if (typeof g.grade !== 'number' || !allowed.has(g.grade))
+      throw new Error(`result ${r}: grade ${String(g.grade)} is not on the ${scale} scale`);
+    out[r - 1] = { grade: g.grade, reason: typeof g.reason === 'string' ? g.reason : undefined };
+  }
+  const missing = out.findIndex((g) => !g);
+  if (missing >= 0) throw new Error(`no grade for result ${missing + 1}`);
+  return out as Graded[];
+}
+
+/**
+ * Reads TypeSafe Jev choice answers r1..rn (options are the grade values as strings).
+ * The probability of the chosen grade is its confidence; below minConfidence -> null grade.
+ */
+export function readJevAnswers(
+  answers: unknown,
+  n: number,
+  scale: JudgeScale,
+  minConfidence: number
+): Graded[] {
+  const allowed = new Set<number>(JUDGE_SCALES[scale].grades.map((g) => g.value));
+  const out: Graded[] = [];
+  for (let i = 1; i <= n; i++) {
+    const a = (answers as Record<string, unknown> | null)?.[`r${i}`] as
+      { choice?: unknown; probabilities?: Record<string, unknown> } | undefined;
+    const grade = Number(a?.choice);
+    const p = a?.probabilities?.[String(a?.choice)];
+    if (!allowed.has(grade) || typeof p !== 'number')
+      throw new Error(`no usable answer for result ${i}`);
+    out.push({ grade: p >= minConfidence ? grade : null, confidence: p });
+  }
+  return out;
+}
+
+/** Which search results the judge looks at: the list page's filters. */
+export interface SearchFilters {
+  q: string;
+  client: string;
+  from: string;
+  to: string;
+  segment: Segment | ''; // '' = all
+}
+
+export interface UnjudgedCount {
+  pairs: number; // distinct (query, result) pairs with no judgment and a document to judge
+  queries: number;
+  searches: number; // searches scanned
+  no_document: number; // unjudged pairs whose result is not in the documents index: skipped
+}
+
+/** One graded (query, result) pair, shown in the judge popup as it comes in. */
+export interface JudgedItem {
+  query: string;
+  document: string; // the text the judge was shown
+  grade: number | null; // null: below the confidence threshold
+  label: string; // the grade's name on the scale
+  reason: string;
+}
+
+export interface JudgeRunResult {
+  judged: number;
+  uncertain: number; // jev below the threshold: stored, stays unjudged
+  failed: number;
+  remaining: number;
+  errors: string[];
+  items: JudgedItem[]; // the stored ones, in order
+}
+
+export const gradeLabel = (scale: JudgeScale, grade: number | null) =>
+  grade == null
+    ? 'Uncertain'
+    : (JUDGE_SCALES[scale].grades.find((g) => g.value === grade)?.label ?? String(grade));
 
 export const PAGE_SIZES = [25, 50, 100] as const;
 
@@ -137,13 +303,137 @@ export function validateGeneralSettings(s: GeneralSettings): string[] {
   return errors;
 }
 
+/** Where UBI's data is; the defaults are the names the UBI plugin creates. */
+export interface Indices {
+  queries: string;
+  events: string;
+  judgments: string; // written by compute_judgments.py and the LLM judge
+  // the product catalog the LLM judge reads each result's text from: the index, the field
+  // holding UBI's object id (_id for the document id) and the fields it is shown
+  docs_index: string;
+  docs_id_field: string;
+  docs_fields: string; // comma-separated
+}
+
+export const DEFAULT_INDICES: Indices = {
+  queries: 'ubi_queries',
+  events: 'ubi_events',
+  judgments: 'ubi_judgments',
+  docs_index: '',
+  docs_id_field: '_id',
+  docs_fields: 'title,description',
+};
+
+/** judgeOn: the LLM judge needs the documents index, unused otherwise. */
+export function validateIndices(s: Indices, judgeOn = false): string[] {
+  const errors: string[] = [];
+  // read-only indices may be patterns or lists (ubi_queries-*); judgments is written to
+  const readable = /^[a-z0-9][a-z0-9._*,-]*$/;
+  if (!readable.test(s.queries)) errors.push('queries index: lowercase name or pattern');
+  if (!readable.test(s.events)) errors.push('events index: lowercase name or pattern');
+  if (!/^[a-z0-9][a-z0-9._-]*$/.test(s.judgments))
+    errors.push('judgments index: one lowercase index name, no pattern');
+  if (s.docs_index && !readable.test(s.docs_index))
+    errors.push('documents index: lowercase name or pattern');
+  if (judgeOn && !s.docs_index)
+    errors.push('documents index is required while the LLM judge is on');
+  if (!s.docs_id_field.trim()) errors.push('id field is required');
+  if (judgeOn && !docsFields(s).length) errors.push('at least one text field is required');
+  return errors;
+}
+
+/**
+ * Query segments: rank queries by how often they were searched;
+ * head is the top `head` % of all searches, torso the next `torso` %, tail the rest.
+ */
+export interface SegmentSettings {
+  head: number; // percent of all searches
+  torso: number; // percent of all searches, after the head
+}
+
+export const DEFAULT_SEGMENT_SETTINGS: SegmentSettings = { head: 33, torso: 34 };
+
+export const SEGMENTS = ['head', 'torso', 'tail'] as const;
+export type Segment = (typeof SEGMENTS)[number];
+
+export function validateSegmentSettings(s: SegmentSettings): string[] {
+  return Number.isFinite(s.head) &&
+    Number.isFinite(s.torso) &&
+    s.head > 0 &&
+    s.torso > 0 &&
+    s.head + s.torso < 100
+    ? []
+    : ['head and torso shares must be above 0% and leave some for the tail (sum below 100%)'];
+}
+
+/** How many queries were searched exactly `freq` times. */
+export interface FrequencyCount {
+  freq: number;
+  queries: number;
+}
+
+export interface SegmentSummary {
+  segment: Segment;
+  freq_min: number | null;
+  freq_max: number | null;
+  queries: number;
+  query_share: number;
+  traffic_share: number;
+}
+
+/**
+ * Frequency thresholds: a query is head when searched >= t_head times, torso when >= t_torso.
+ * Queries with the same frequency always share a segment, so a segment can be empty.
+ */
+export function segmentThresholds(counts: FrequencyCount[], s: SegmentSettings) {
+  const byFreq = [...counts].sort((a, b) => b.freq - a.freq);
+  const total = byFreq.reduce((n, c) => n + c.freq * c.queries, 0);
+  let sum = 0;
+  const cumulative = byFreq.map((c) => ({
+    freq: c.freq,
+    share: (sum += c.freq * c.queries) / total,
+  }));
+  // the highest frequency at which the share from the top reaches the cut
+  const at = (cut: number) => cumulative.find((c) => c.share >= cut / 100)?.freq ?? 0;
+  return { t_head: at(s.head), t_torso: at(s.head + s.torso) };
+}
+
+export const segmentOf = (freq: number, t: { t_head: number; t_torso: number }): Segment =>
+  freq >= t.t_head ? 'head' : freq >= t.t_torso ? 'torso' : 'tail';
+
+export function segmentSummaries(counts: FrequencyCount[], s: SegmentSettings): SegmentSummary[] {
+  const t = segmentThresholds(counts, s);
+  const queries = counts.reduce((n, c) => n + c.queries, 0);
+  const traffic = counts.reduce((n, c) => n + c.freq * c.queries, 0);
+  return SEGMENTS.map((segment) => {
+    const mine = counts.filter((c) => segmentOf(c.freq, t) === segment);
+    const q = mine.reduce((n, c) => n + c.queries, 0);
+    const f = mine.map((c) => c.freq);
+    return {
+      segment,
+      freq_min: f.length ? Math.min(...f) : null,
+      freq_max: f.length ? Math.max(...f) : null,
+      queries: q,
+      query_share: queries ? q / queries : 0,
+      traffic_share: traffic ? mine.reduce((n, c) => n + c.freq * c.queries, 0) / traffic : 0,
+    };
+  });
+}
+
+export interface FrequencyResponse {
+  counts: FrequencyCount[];
+  approximate: boolean; // more distinct queries than were counted
+}
+
 export interface Settings {
   general: GeneralSettings;
+  indices: Indices;
+  segments: SegmentSettings;
   judge: JudgeSettings;
 }
 
 export interface SettingsResponse extends Settings {
-  api_key_configured: boolean; // whether UBI_JUDGE_API_KEY is set in Dashboards' environment
+  api_keys: KeyStatus;
 }
 
 export interface ClickStats {
@@ -206,6 +496,7 @@ export interface Ndcgs {
 export interface SearchRow extends ClickStats, Ndcgs {
   query_id: string;
   user_query: string;
+  segment: Segment; // over the list's time range
   client_id: string;
   application: string;
   timestamp: string;
@@ -231,9 +522,9 @@ export interface UbiEvent {
 }
 
 export interface SearchDetailResponse {
-  search: SearchRow;
+  search: Omit<SearchRow, 'segment'>;
   query: string; // the DSL the application sent, as stored by UBI
   hit_ids: Array<string | null>; // null when object_id_field isn't a _source field
-  relevance: Array<number | null>; // judgment per hit, same order as hit_ids
+  judgments: Array<JudgmentInfo | null>; // per hit, same order as hit_ids
   events: UbiEvent[];
 }

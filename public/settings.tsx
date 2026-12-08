@@ -5,10 +5,14 @@
 
 import { useEffect, useState } from 'react';
 import {
+  EuiBasicTable,
   EuiButton,
   EuiButtonEmpty,
   EuiCallOut,
   EuiFieldNumber,
+  EuiFieldPassword,
+  EuiFlexGroup,
+  EuiFlexItem,
   EuiFieldText,
   EuiForm,
   EuiFormRow,
@@ -30,30 +34,191 @@ import { HttpStart, NotificationsStart } from '../../../src/core/public';
 import {
   API_BASE,
   DEFAULT_GENERAL_SETTINGS,
+  DEFAULT_INDICES,
   DEFAULT_JUDGE_PROMPT,
   DEFAULT_JUDGE_SETTINGS,
+  DEFAULT_SEGMENT_SETTINGS,
+  FrequencyResponse,
   GeneralSettings,
+  Indices,
   JUDGE_API_KEY_ENV,
   JUDGE_SCALE_IDS,
   JUDGE_SCALES,
   JudgeProvider,
   JudgeScale,
   JudgeSettings,
+  KeyedProvider,
+  KeySource,
+  KeyStatus,
   PAGE_SIZES,
+  SegmentSettings,
+  segmentSummaries,
+  SegmentSummary,
   Settings,
   SettingsResponse,
   validateGeneralSettings,
+  validateIndices,
   validateJudgeSettings,
+  validateSegmentSettings,
 } from '../common';
 import { httpErrorMessage } from './http_error';
 
 const PROVIDERS: Array<{ value: JudgeProvider; text: string; model: string }> = [
-  { value: 'anthropic', text: 'Anthropic API', model: 'claude-sonnet-5-5' },
-  { value: 'bedrock', text: 'AWS Bedrock', model: '' }, // a Bedrock model or inference-profile id
-  { value: 'openai', text: 'OpenAI-compatible (OpenAI, Ollama, vLLM…)', model: '' },
+  { value: 'anthropic', text: 'Anthropic API', model: DEFAULT_JUDGE_SETTINGS.model },
+  { value: 'openai', text: 'OpenAI or compatible (Ollama, vLLM…)', model: '' },
   // a pinned version keeps the confidence threshold meaningful; jev-latest moves with releases
   { value: 'typesafe', text: 'TypeSafe Jev (decision model)', model: 'jev-1.14.0' },
 ];
+
+const INDEX_FIELDS: Array<{ key: keyof Indices; label: string; help: string }> = [
+  {
+    key: 'queries',
+    label: 'Queries index',
+    help: 'Searches the UBI plugin records. A pattern such as ubi_queries-* works too.',
+  },
+  {
+    key: 'events',
+    label: 'Events index',
+    help: 'Clicks and other events your application sends. A pattern works too.',
+  },
+  {
+    key: 'judgments',
+    label: 'Judgments index',
+    help: 'Relevance judgments: written by compute_judgments.py and the LLM judge. One index name.',
+  },
+  {
+    key: 'docs_index',
+    label: 'Documents index',
+    help: 'Your product catalog: the LLM judge reads what each result is here, since UBI only stores ids.',
+  },
+  {
+    key: 'docs_id_field',
+    label: 'Document id field',
+    help: "The field in the documents index that holds UBI's object id; _id for the document id.",
+  },
+  {
+    key: 'docs_fields',
+    label: 'Document text fields',
+    help: 'Comma-separated fields the judge is shown for each result, e.g. title,description.',
+  },
+];
+
+function IndicesTab({
+  indices,
+  set,
+  judgeOn,
+}: {
+  indices: Indices;
+  set: (i: Indices) => void;
+  judgeOn: boolean;
+}) {
+  const problems = validateIndices(indices, judgeOn);
+  return (
+    <EuiForm component="form" isInvalid={problems.length > 0} error={problems}>
+      <EuiSpacer size="m" />
+      {INDEX_FIELDS.map(({ key, label, help }) => (
+        <EuiFormRow key={key} label={label} helpText={help}>
+          <EuiFieldText
+            value={indices[key]}
+            placeholder={DEFAULT_INDICES[key] || 'products'}
+            onChange={(e) => set({ ...indices, [key]: e.target.value.trim() })}
+          />
+        </EuiFormRow>
+      ))}
+    </EuiForm>
+  );
+}
+
+const pct = (x: number) => `${(x * 100).toFixed(1)}%`;
+
+function SegmentsTab({
+  http,
+  range,
+  segments,
+  set,
+}: {
+  http: HttpStart;
+  range: { from: string; to: string };
+  segments: SegmentSettings;
+  set: (s: SegmentSettings) => void;
+}) {
+  const [freqs, setFreqs] = useState<FrequencyResponse | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const { from, to } = range;
+  useEffect(() => {
+    http
+      .get<FrequencyResponse>(`${API_BASE}/segments/frequencies`, { query: { from, to } })
+      .then(setFreqs)
+      .catch((e) => setError(httpErrorMessage(e)));
+  }, [http, from, to]);
+  const problems = validateSegmentSettings(segments);
+  const cut = (key: keyof SegmentSettings, label: string, help: string) => (
+    <EuiFormRow label={label} helpText={help}>
+      <EuiFieldNumber
+        value={segments[key]}
+        min={1}
+        max={99}
+        append="%"
+        onChange={(e) => set({ ...segments, [key]: e.target.valueAsNumber || 0 })}
+      />
+    </EuiFormRow>
+  );
+  return (
+    <EuiForm component="form" isInvalid={problems.length > 0} error={problems}>
+      <EuiSpacer size="m" />
+      <EuiText size="s" color="subdued">
+        <p>
+          Queries ranked by how often they were searched. Head is the most searched queries that
+          together make the first part of all searches, torso the next part, tail the rest. Queries
+          searched equally often always land in the same segment.
+        </p>
+      </EuiText>
+      <EuiSpacer size="m" />
+      {cut('head', 'Head: share of all searches', 'Default 33%.')}
+      {cut('torso', 'Torso: share of all searches after the head', 'Default 34%.')}
+      <EuiText size="s">
+        <p>Tail: the remaining {Math.max(0, 100 - segments.head - segments.torso)}%.</p>
+      </EuiText>
+      <EuiSpacer size="m" />
+      {error && <EuiCallOut color="danger" size="s" title={error} />}
+      {freqs && !problems.length && (
+        <>
+          <EuiBasicTable
+            tableCaption={`Query segments for ${from} to ${to}`}
+            items={segmentSummaries(freqs.counts, segments)}
+            columns={[
+              { field: 'segment', name: 'Segment' },
+              {
+                name: 'Searched',
+                render: (r: SegmentSummary) =>
+                  r.freq_min === null
+                    ? '—'
+                    : r.freq_min === r.freq_max
+                      ? `${r.freq_min}×`
+                      : `${r.freq_min}–${r.freq_max}×`,
+              },
+              {
+                name: 'Queries',
+                render: (r: SegmentSummary) => `${r.queries} (${pct(r.query_share)})`,
+              },
+              {
+                field: 'traffic_share',
+                name: 'Share of searches',
+                render: (x: number) => pct(x),
+              },
+            ]}
+          />
+          <EuiText size="xs" color="subdued">
+            <p>
+              For the time range of the search list, {from} to {to}.
+              {freqs.approximate && ' Only the 10000 most searched queries are counted.'}
+            </p>
+          </EuiText>
+        </>
+      )}
+    </EuiForm>
+  );
+}
 
 function GeneralTab({
   general,
@@ -100,14 +265,111 @@ function GeneralTab({
   );
 }
 
+const KEY_SOURCE: Record<'stored' | 'env' | 'none', string> = {
+  stored: 'A key is stored for this provider',
+  env: `Using ${JUDGE_API_KEY_ENV} from the Dashboards environment`,
+  none: 'No API key',
+};
+
+/** Write-only key entry: the stored key is never shown, only whether there is one. */
+function ApiKeyField({
+  http,
+  provider,
+  source,
+  onChange,
+}: {
+  http: HttpStart;
+  provider: KeyedProvider;
+  source: KeySource;
+  onChange: (k: KeyStatus) => void;
+}) {
+  const [key, setKey] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const url = `${API_BASE}/api_keys/${provider}`;
+  const send = async (request: Promise<KeyStatus>) => {
+    setBusy(true);
+    setError(null);
+    try {
+      onChange(await request);
+      setKey('');
+    } catch (e) {
+      setError(httpErrorMessage(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <>
+      <EuiCallOut
+        size="s"
+        color={source ? 'success' : 'warning'}
+        iconType={source ? 'check' : 'alert'}
+        title={KEY_SOURCE[source ?? 'none']}
+      >
+        <p>
+          Stored keys are saved unencrypted in the ubi_search_log_settings index: anyone who can
+          read that index can read them. The key is saved right away, not with the Save button.
+        </p>
+      </EuiCallOut>
+      <EuiSpacer size="s" />
+      <EuiFlexGroup gutterSize="s" responsive={false}>
+        <EuiFlexItem>
+          <EuiFieldPassword
+            type="dual"
+            placeholder={source === 'stored' ? 'Enter a new key to replace it' : 'API key'}
+            value={key}
+            onChange={(e) => setKey(e.target.value)}
+            autoComplete="off"
+            aria-label="API key"
+          />
+        </EuiFlexItem>
+        <EuiFlexItem grow={false}>
+          <EuiButton
+            size="s"
+            isLoading={busy}
+            isDisabled={!key.trim()}
+            onClick={() =>
+              send(http.put<KeyStatus>(url, { body: JSON.stringify({ api_key: key }) }))
+            }
+          >
+            Store key
+          </EuiButton>
+        </EuiFlexItem>
+        {source === 'stored' && (
+          <EuiFlexItem grow={false}>
+            <EuiButtonEmpty
+              size="s"
+              color="danger"
+              isDisabled={busy}
+              onClick={() => send(http.delete<KeyStatus>(url))}
+            >
+              Remove
+            </EuiButtonEmpty>
+          </EuiFlexItem>
+        )}
+      </EuiFlexGroup>
+      {error && (
+        <EuiText size="s" color="danger">
+          {error}
+        </EuiText>
+      )}
+    </>
+  );
+}
+
 function JudgeTab({
   judge,
   set,
-  keySet,
+  keys,
+  onKeys,
+  http,
 }: {
   judge: JudgeSettings;
   set: (j: JudgeSettings) => void;
-  keySet: boolean;
+  keys: KeyStatus;
+  onKeys: (k: KeyStatus) => void;
+  http: HttpStart;
 }) {
   const problems = validateJudgeSettings(judge);
   const field = <K extends keyof JudgeSettings>(key: K, value: JudgeSettings[K]) =>
@@ -117,8 +379,8 @@ function JudgeTab({
       <EuiSpacer size="m" />
       <EuiText size="s" color="subdued">
         <p>
-          A model grades each result of a search for its query, on the scale chosen below. Running
-          the judge is not built yet.
+          A model grades each result of a search for its query, on the scale chosen below. Run it
+          with Judge unjudged results on the search list.
         </p>
       </EuiText>
       <EuiSpacer size="m" />
@@ -129,120 +391,107 @@ function JudgeTab({
           onChange={(e) => field('enabled', e.target.checked)}
         />
       </EuiFormRow>
-      <EuiFormRow label="Provider">
-        <EuiSelect
-          options={PROVIDERS.map(({ value, text }) => ({ value, text }))}
-          value={judge.provider}
-          onChange={(e) => {
-            const provider = e.target.value as JudgeProvider;
-            // model ids differ per provider, so switching resets it to that provider's default
-            set({
-              ...judge,
-              provider,
-              model: PROVIDERS.find((p) => p.value === provider)?.model ?? '',
-            });
-          }}
-        />
-      </EuiFormRow>
-      <EuiFormRow label="Model" helpText="The provider's model id.">
-        <EuiFieldText value={judge.model} onChange={(e) => field('model', e.target.value)} />
-      </EuiFormRow>
-      {judge.provider === 'openai' && (
-        <EuiFormRow
-          label="Base URL"
-          helpText="e.g. https://api.openai.com/v1 or http://ollama:11434/v1"
-        >
-          <EuiFieldText
-            value={judge.base_url}
-            onChange={(e) => field('base_url', e.target.value)}
-          />
-        </EuiFormRow>
-      )}
-      {judge.provider === 'typesafe' && (
-        <EuiFormRow
-          label="Confidence threshold"
-          helpText={
-            'Jev returns a probability for each grade. A result whose chosen grade is less ' +
-            'likely than this stays unjudged instead of getting an uncertain grade. 0 keeps every grade.'
-          }
-        >
-          <EuiFieldNumber
-            min={0}
-            max={1}
-            step={0.01}
-            value={judge.min_confidence}
-            onChange={(e) => field('min_confidence', e.target.valueAsNumber)}
-          />
-        </EuiFormRow>
-      )}
-      {judge.provider === 'bedrock' && (
-        <EuiFormRow label="AWS region">
-          <EuiFieldText value={judge.region} onChange={(e) => field('region', e.target.value)} />
-        </EuiFormRow>
-      )}
-      <EuiFormRow label="Credentials">
-        {judge.provider === 'bedrock' ? (
-          <EuiText size="s">
-            <p>Uses the AWS credential chain of the Dashboards server (env vars or an IAM role).</p>
-          </EuiText>
-        ) : (
-          <EuiCallOut
-            size="s"
-            color={keySet ? 'success' : 'warning'}
-            iconType={keySet ? 'check' : 'alert'}
-            title={keySet ? 'API key is configured' : 'No API key configured'}
+      {judge.enabled && (
+        <>
+          <EuiFormRow label="Provider">
+            <EuiSelect
+              options={PROVIDERS.map(({ value, text }) => ({ value, text }))}
+              value={judge.provider}
+              onChange={(e) => {
+                const provider = e.target.value as JudgeProvider;
+                // model ids differ per provider, so switching resets it to that provider's default
+                set({
+                  ...judge,
+                  provider,
+                  model: PROVIDERS.find((p) => p.value === provider)?.model ?? '',
+                });
+              }}
+            />
+          </EuiFormRow>
+          <EuiFormRow label="Model" helpText="The provider's model id.">
+            <EuiFieldText value={judge.model} onChange={(e) => field('model', e.target.value)} />
+          </EuiFormRow>
+          {judge.provider === 'openai' && (
+            <EuiFormRow
+              label="Base URL"
+              helpText="https://api.openai.com/v1, or a compatible API such as http://ollama:11434/v1"
+            >
+              <EuiFieldText
+                value={judge.base_url}
+                onChange={(e) => field('base_url', e.target.value)}
+              />
+            </EuiFormRow>
+          )}
+          {judge.provider === 'typesafe' && (
+            <EuiFormRow
+              label="Confidence threshold"
+              helpText={
+                'Jev returns a probability for each grade. A result whose chosen grade is less ' +
+                'likely than this stays unjudged instead of getting an uncertain grade. 0 keeps every grade.'
+              }
+            >
+              <EuiFieldNumber
+                min={0}
+                max={1}
+                step={0.01}
+                value={judge.min_confidence}
+                onChange={(e) => field('min_confidence', e.target.valueAsNumber || 0)} // empty means 0
+              />
+            </EuiFormRow>
+          )}
+          <EuiFormRow label="Credentials">
+            <ApiKeyField
+              http={http}
+              provider={judge.provider}
+              source={keys[judge.provider]}
+              onChange={onKeys}
+            />
+          </EuiFormRow>
+          <EuiFormRow
+            label="Grading scale"
+            helpText={
+              <>
+                {JUDGE_SCALES[judge.scale].grades.map((g) => (
+                  <div key={g.value}>
+                    <strong>
+                      {g.value} {g.label}
+                    </strong>
+                    : {g.meaning}
+                  </div>
+                ))}
+              </>
+            }
           >
-            <p>
-              The key is never entered here or stored in OpenSearch. Set{' '}
-              <code>{JUDGE_API_KEY_ENV}</code> in the Dashboards environment (docker-compose) and
-              restart Dashboards.
-            </p>
-          </EuiCallOut>
-        )}
-      </EuiFormRow>
-      <EuiFormRow
-        label="Grading scale"
-        helpText={
-          <>
-            {JUDGE_SCALES[judge.scale].grades.map((g) => (
-              <div key={g.value}>
-                <strong>
-                  {g.value} {g.label}
-                </strong>
-                : {g.meaning}
-              </div>
-            ))}
-          </>
-        }
-      >
-        <EuiSelect
-          options={JUDGE_SCALE_IDS.map((id) => ({ value: id, text: JUDGE_SCALES[id].name }))}
-          value={judge.scale}
-          onChange={(e) => field('scale', e.target.value as JudgeScale)}
-        />
-      </EuiFormRow>
-      <EuiFormRow
-        label={judge.provider === 'typesafe' ? 'Instructions' : 'Prompt'}
-        helpText={
-          judge.provider === 'typesafe'
-            ? 'Jev writes no text: it gets this as the question and picks one grade of the scale per result. {query}, {results} and {scale} are filled in for each search.'
-            : '{query}, {results} and {scale} (the grades above) are filled in for each search.'
-        }
-        fullWidth
-        labelAppend={
-          <EuiButtonEmpty size="xs" onClick={() => field('prompt', DEFAULT_JUDGE_PROMPT)}>
-            Reset to default
-          </EuiButtonEmpty>
-        }
-      >
-        <EuiTextArea
-          fullWidth
-          rows={14}
-          value={judge.prompt}
-          onChange={(e) => field('prompt', e.target.value)}
-          style={{ fontFamily: 'monospace', fontSize: 12 }}
-        />
-      </EuiFormRow>
+            <EuiSelect
+              options={JUDGE_SCALE_IDS.map((id) => ({ value: id, text: JUDGE_SCALES[id].name }))}
+              value={judge.scale}
+              onChange={(e) => field('scale', e.target.value as JudgeScale)}
+            />
+          </EuiFormRow>
+          <EuiFormRow
+            label={judge.provider === 'typesafe' ? 'Instructions' : 'Prompt'}
+            helpText={
+              judge.provider === 'typesafe'
+                ? 'Jev writes no text: it gets this as the question and picks one grade of the scale per result. {query}, {results} and {scale} are filled in for each search.'
+                : '{query}, {results} and {scale} (the grades above) are filled in for each search.'
+            }
+            fullWidth
+            labelAppend={
+              <EuiButtonEmpty size="xs" onClick={() => field('prompt', DEFAULT_JUDGE_PROMPT)}>
+                Reset to default
+              </EuiButtonEmpty>
+            }
+          >
+            <EuiTextArea
+              fullWidth
+              rows={14}
+              value={judge.prompt}
+              onChange={(e) => field('prompt', e.target.value)}
+              style={{ fontFamily: 'monospace', fontSize: 12 }}
+            />
+          </EuiFormRow>
+        </>
+      )}
     </EuiForm>
   );
 }
@@ -260,28 +509,31 @@ const tabName = (label: string, problems: string[]) =>
 interface Props {
   http: HttpStart;
   notifications: NotificationsStart;
+  range: { from: string; to: string }; // the search list's, for the segments preview
   onClose: () => void;
   onSaved: (settings: Settings) => void;
 }
 
-export function SettingsModal({ http, notifications, onClose, onSaved }: Props) {
+export function SettingsModal({ http, notifications, range, onClose, onSaved }: Props) {
   const [settings, setSettings] = useState<Settings | null>(null);
-  const [keySet, setKeySet] = useState(false);
+  const [keys, setKeys] = useState<KeyStatus>({ anthropic: null, openai: null, typesafe: null });
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
     http
       .get<SettingsResponse>(`${API_BASE}/settings`)
-      .then(({ general, judge, api_key_configured: apiKeyConfigured }) => {
-        setSettings({ general, judge });
-        setKeySet(apiKeyConfigured);
+      .then(({ general, indices, segments, judge, api_keys: apiKeys }) => {
+        setSettings({ general, indices, segments, judge });
+        setKeys(apiKeys);
       })
       .catch((e) => setError(httpErrorMessage(e)));
   }, [http]);
 
   const invalid = settings
     ? validateGeneralSettings(settings.general).length +
+        validateIndices(settings.indices, settings.judge.enabled).length +
+        validateSegmentSettings(settings.segments).length +
         validateJudgeSettings(settings.judge).length >
       0
     : true;
@@ -330,13 +582,38 @@ export function SettingsModal({ http, notifications, onClose, onSaved }: Props) 
                 ),
               },
               {
+                id: 'indices',
+                name: tabName('Indices', validateIndices(settings.indices, settings.judge.enabled)),
+                content: (
+                  <IndicesTab
+                    indices={settings.indices}
+                    set={(indices) => setSettings({ ...settings, indices })}
+                    judgeOn={settings.judge.enabled}
+                  />
+                ),
+              },
+              {
+                id: 'segments',
+                name: tabName('Query segments', validateSegmentSettings(settings.segments)),
+                content: (
+                  <SegmentsTab
+                    http={http}
+                    range={range}
+                    segments={settings.segments}
+                    set={(segments) => setSettings({ ...settings, segments })}
+                  />
+                ),
+              },
+              {
                 id: 'judge',
                 name: tabName('LLM-as-judge', validateJudgeSettings(settings.judge)),
                 content: (
                   <JudgeTab
                     judge={settings.judge}
                     set={(judge) => setSettings({ ...settings, judge })}
-                    keySet={keySet}
+                    keys={keys}
+                    onKeys={setKeys}
+                    http={http}
                   />
                 ),
               },
@@ -347,7 +624,12 @@ export function SettingsModal({ http, notifications, onClose, onSaved }: Props) 
       <EuiModalFooter>
         <EuiButtonEmpty
           onClick={() =>
-            setSettings({ general: DEFAULT_GENERAL_SETTINGS, judge: DEFAULT_JUDGE_SETTINGS })
+            setSettings({
+              general: DEFAULT_GENERAL_SETTINGS,
+              indices: DEFAULT_INDICES,
+              segments: DEFAULT_SEGMENT_SETTINGS,
+              judge: DEFAULT_JUDGE_SETTINGS,
+            })
           }
           disabled={!settings}
         >

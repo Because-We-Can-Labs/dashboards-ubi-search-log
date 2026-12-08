@@ -19,11 +19,13 @@ if [ ! -d "$OSD_DIR/node_modules" ]; then
 fi
 
 mkdir -p "$DEST"
-rsync -a --delete --exclude build --exclude target --exclude .git --exclude .github --exclude build.sh "$HERE/" "$DEST/"
+rsync -a --delete --exclude build --exclude target --exclude .git --exclude .github --exclude build.sh \
+  --exclude node_modules "$HERE/" "$DEST/"
 
 cd "$OSD_DIR"
 # locally pick the checkout's Node via nvm; CI sets Node up itself
 if [ -z "${CI:-}" ] && [ -s "$HOME/.nvm/nvm.sh" ]; then source "$HOME/.nvm/nvm.sh" && nvm use >/dev/null; fi
+(cd "$DEST" && yarn install --frozen-lockfile --ignore-scripts --silent)   # the plugin's own deps (Claude SDK)
 node scripts/jest --roots "$DEST"   # only this plugin; never the whole OSD suite, it wipes plugins/
 node node_modules/.bin/tsc -p "plugins/ubi_search_log/tsconfig.json" --noEmit
 (cd "$DEST" && node ../../node_modules/.bin/eslint --max-warnings 0 .)

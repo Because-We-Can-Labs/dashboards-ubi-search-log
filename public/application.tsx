@@ -3,15 +3,16 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { SVGProps, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import ReactDOM from 'react-dom';
 import {
+  Criteria,
   EuiBadge,
   EuiBasicTable,
   EuiBasicTableColumn,
+  EuiButton,
   EuiButtonIcon,
   EuiCallOut,
-  Criteria,
   EuiCodeBlock,
   EuiDescriptionList,
   EuiFieldSearch,
@@ -25,6 +26,7 @@ import {
   EuiLink,
   EuiPage,
   EuiPageBody,
+  EuiSelect,
   EuiSpacer,
   EuiStat,
   EuiSuperDatePicker,
@@ -44,15 +46,27 @@ import {
   API_BASE,
   DEFAULT_GENERAL_SETTINGS,
   GeneralSettings,
+  JUDGE_SCALES,
+  JudgmentInfo,
   PAGE_SIZES,
   PLUGIN_NAME,
   SearchDetailResponse,
   SearchListResponse,
   SearchRow,
+  Segment,
+  SEGMENTS,
   SettingsResponse,
   UbiEvent,
 } from '../common';
 import { httpErrorMessage } from './http_error';
+import { JudgeModal } from './judge_modal';
+
+/** OUI has no robot icon: a small one for the judge button. */
+const RobotIcon = (props: SVGProps<SVGSVGElement>) => (
+  <svg viewBox="0 0 16 16" width={16} height={16} fill="currentColor" aria-hidden="true" {...props}>
+    <path d="M7.5 1h1v2h3A1.5 1.5 0 0 1 13 4.5v7a1.5 1.5 0 0 1-1.5 1.5h-7A1.5 1.5 0 0 1 3 11.5v-7A1.5 1.5 0 0 1 4.5 3h3V1zm-3 3a.5.5 0 0 0-.5.5v7a.5.5 0 0 0 .5.5h7a.5.5 0 0 0 .5-.5v-7a.5.5 0 0 0-.5-.5h-7zM6 6.5a1 1 0 1 1 0 2 1 1 0 0 1 0-2zm4 0a1 1 0 1 1 0 2 1 1 0 0 1 0-2zM6 10h4v1H6v-1zM1 6h1.5v4H1V6zm12.5 0H15v4h-1.5V6z" />
+  </svg>
+);
 
 const fmtTime = (ts: string) => new Date(ts).toLocaleString();
 
@@ -142,7 +156,7 @@ const head = (label: string, help: string) => (
   </EuiToolTip>
 );
 
-/** Grades 0-3 from clicks against the clicks its ranks predict (COEC), see compute_judgments.py. */
+/** Click grades 0-3 from clicks against the clicks its ranks predict (COEC), see compute_judgments.py. */
 const GRADES: Array<{ color: HealthColor; meaning: string }> = [
   { color: 'danger', meaning: 'never clicked where it was shown' },
   { color: 'warning', meaning: 'clicked less often than its ranks predict' },
@@ -150,13 +164,49 @@ const GRADES: Array<{ color: HealthColor; meaning: string }> = [
   { color: 'success', meaning: 'clicked clearly more often than its ranks predict' },
 ];
 
-function Grade({ rel }: { rel: number | null }) {
-  if (rel == null) return <Empty why="No label yet: shown for this query fewer than 5 times." />;
-  const grade = GRADES[rel];
+/** What the judge said about a grade, for its tooltip. */
+function llmNote(j: JudgmentInfo) {
+  const scale = j.scale ? JUDGE_SCALES[j.scale] : undefined;
+  const g = scale?.grades.find((x) => x.value === j.grade);
+  const conf = j.confidence != null ? ` (${Math.round(j.confidence * 100)}% sure)` : '';
   return (
-    <EuiToolTip content={`Grade ${rel} of 3: ${grade.meaning}.`}>
+    <>
+      <strong>
+        {g ? `${g.label}: ${g.meaning}` : `grade ${j.grade}`}
+        {conf}
+      </strong>
+      <br />
+      Judged by {j.model} on the {scale?.name ?? j.scale} scale
+      {j.relevance != null && `, counted as ${j.relevance} of 3 in nDCG`}.
+      {j.reason && (
+        <>
+          <br />
+          {j.reason}
+        </>
+      )}
+    </>
+  );
+}
+
+function Grade({ j }: { j: JudgmentInfo | null }) {
+  if (!j)
+    return (
+      <Empty why="No label yet: shown for this query fewer than 5 times, and not judged by the LLM judge." />
+    );
+  if (j.relevance == null)
+    return (
+      <Empty
+        why={`The judge was only ${Math.round((j.confidence ?? 0) * 100)}% sure, below the confidence threshold: left unjudged.`}
+      />
+    );
+  const grade = GRADES[j.relevance];
+  return (
+    <EuiToolTip
+      content={j.source === 'llm' ? llmNote(j) : `Grade ${j.relevance} of 3: ${grade.meaning}.`}
+    >
       <EuiHealth color={grade.color} tabIndex={0}>
-        {rel}
+        {j.relevance}
+        {j.source === 'llm' && ' (LLM)'}
       </EuiHealth>
     </EuiToolTip>
   );
@@ -213,7 +263,7 @@ function SearchFlyout({
       return {
         rank: i + 1,
         id: id ?? '—',
-        rel: data.relevance[i] ?? null,
+        judgment: data.judgments[i] ?? null,
         name:
           evs.find((e) => e.event_attributes?.object?.name)?.event_attributes?.object?.name ?? '',
         actions,
@@ -301,13 +351,13 @@ function SearchFlyout({
                   { field: 'id', name: 'Object id', width: '120px' },
                   { field: 'name', name: 'Name' },
                   {
-                    field: 'rel',
+                    field: 'judgment',
                     name: head(
                       'Relevance',
                       'Click-based judgment for this query and result, 0-3. Hover a value for its meaning.'
                     ),
                     width: '100px',
-                    render: (rel: number | null) => <Grade rel={rel} />,
+                    render: (j: JudgmentInfo | null) => <Grade j={j} />,
                   },
                   {
                     name: 'Events',
@@ -375,12 +425,16 @@ function SearchFlyout({
 function App({ http, notifications }: { http: HttpStart; notifications: NotificationsStart }) {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [q, setQ] = useState('');
+  const [qDraft, setQDraft] = useState(''); // typed; becomes q after a pause
   const [client, setClient] = useState('');
   const [clientDraft, setClientDraft] = useState(''); // typed, applied on Enter
+  const [segment, setSegment] = useState<Segment | ''>('');
   const [range, setRange] = useState({ start: DEFAULT_GENERAL_SETTINGS.default_range, end: 'now' });
   const [page, setPage] = useState({ index: 0, size: DEFAULT_GENERAL_SETTINGS.page_size });
   const [cutoff, setCutoff] = useState(DEFAULT_GENERAL_SETTINGS.ndcg_cutoff);
   const [ready, setReady] = useState(false); // list loads once the saved defaults are applied
+  const [judgeOn, setJudgeOn] = useState(false);
+  const [judging, setJudging] = useState(false);
 
   const applyGeneral = (g: GeneralSettings) => {
     setRange({ start: g.default_range, end: 'now' });
@@ -391,7 +445,10 @@ function App({ http, notifications }: { http: HttpStart; notifications: Notifica
   useEffect(() => {
     http
       .get<SettingsResponse>(`${API_BASE}/settings`)
-      .then((r) => applyGeneral(r.general))
+      .then((r) => {
+        applyGeneral(r.general);
+        setJudgeOn(r.judge.enabled);
+      })
       .catch(() => {}) // unreadable settings: keep the built-in defaults
       .finally(() => setReady(true));
   }, [http]);
@@ -400,18 +457,38 @@ function App({ http, notifications }: { http: HttpStart; notifications: Notifica
   const [error, setError] = useState<string | null>(null);
   const [selected, setSelected] = useState<string | null>(null);
 
+  const latest = useRef(0); // with search-as-you-type, only the newest request may set the list
   const load = useCallback(() => {
     if (!ready) return;
+    const call = ++latest.current;
     setLoading(true);
     setError(null);
     http
       .get<SearchListResponse>(`${API_BASE}/searches`, {
-        query: { q, client, from: range.start, to: range.end, page: page.index, size: page.size },
+        query: {
+          q,
+          client,
+          segment,
+          from: range.start,
+          to: range.end,
+          page: page.index,
+          size: page.size,
+        },
       })
-      .then(setData)
-      .catch((e) => setError(httpErrorMessage(e)))
-      .finally(() => setLoading(false));
-  }, [http, q, client, range, page, ready]);
+      .then((d) => call === latest.current && setData(d))
+      .catch((e) => call === latest.current && setError(httpErrorMessage(e)))
+      .finally(() => call === latest.current && setLoading(false));
+  }, [http, q, client, segment, range, page, ready]);
+
+  // search as you type: apply the query 300 ms after the last keystroke
+  useEffect(() => {
+    if (qDraft === q) return;
+    const t = setTimeout(() => {
+      setQ(qDraft);
+      setPage((p) => ({ ...p, index: 0 }));
+    }, 300);
+    return () => clearTimeout(t);
+  }, [qDraft, q]);
 
   useEffect(load, [load]);
 
@@ -424,23 +501,26 @@ function App({ http, notifications }: { http: HttpStart; notifications: Notifica
         <EuiLink onClick={() => setSelected(r.query_id)}>{v || <i>(empty)</i>}</EuiLink>
       ),
     },
-    { field: 'timestamp', name: 'Time', render: fmtTime, width: '160px' },
     {
-      field: 'client_id',
-      name: 'User',
-      render: (v: string) => (
-        // eslint-disable-next-line @elastic/eui/require-href-for-link -- an action (opens the panel / filters), not a navigation: renders a <button>
+      field: 'segment',
+      name: head(
+        'Segment',
+        'Head, torso or tail: how often this query was searched in the time range (Settings → Query segments).'
+      ),
+      width: '90px',
+      render: (s: Segment) => (
+        // eslint-disable-next-line @elastic/eui/require-href-for-link -- an action (filters the list), not a navigation
         <EuiLink
           onClick={() => {
-            setClient(v);
-            setClientDraft(v);
+            setSegment(s);
             setPage((p) => ({ ...p, index: 0 }));
           }}
         >
-          {v}
+          {s}
         </EuiLink>
       ),
     },
+    { field: 'timestamp', name: 'Time', render: fmtTime, width: '160px' },
     {
       field: 'results',
       name: head('Results', 'How many results the search returned (query_response_hit_ids).'),
@@ -506,6 +586,22 @@ function App({ http, notifications }: { http: HttpStart; notifications: Notifica
       ),
       render: (a: Record<string, number>) => <ActionBadges actions={a} />,
     },
+    {
+      field: 'client_id',
+      name: 'User',
+      render: (v: string) => (
+        // eslint-disable-next-line @elastic/eui/require-href-for-link -- an action (opens the panel / filters), not a navigation: renders a <button>
+        <EuiLink
+          onClick={() => {
+            setClient(v);
+            setClientDraft(v);
+            setPage((p) => ({ ...p, index: 0 }));
+          }}
+        >
+          {v}
+        </EuiLink>
+      ),
+    },
   ];
 
   return (
@@ -518,14 +614,36 @@ function App({ http, notifications }: { http: HttpStart; notifications: Notifica
             </EuiTitle>
           </EuiFlexItem>
           <EuiFlexItem grow={false}>
-            <EuiToolTip content="Settings">
-              <EuiButtonIcon
-                iconType="gear"
-                size="m"
-                aria-label="Settings"
-                onClick={() => setSettingsOpen(true)}
-              />
-            </EuiToolTip>
+            <EuiFlexGroup gutterSize="s" alignItems="center" responsive={false}>
+              <EuiFlexItem grow={false}>
+                <EuiToolTip
+                  content={
+                    judgeOn
+                      ? 'Grade results that have no judgment with the LLM judge'
+                      : 'The LLM judge is off: turn it on in Settings → LLM-as-judge'
+                  }
+                >
+                  <EuiButton
+                    size="s"
+                    iconType={RobotIcon}
+                    isDisabled={!judgeOn}
+                    onClick={() => setJudging(true)}
+                  >
+                    Judge unjudged results
+                  </EuiButton>
+                </EuiToolTip>
+              </EuiFlexItem>
+              <EuiFlexItem grow={false}>
+                <EuiToolTip content="Settings">
+                  <EuiButtonIcon
+                    iconType="gear"
+                    size="m"
+                    aria-label="Settings"
+                    onClick={() => setSettingsOpen(true)}
+                  />
+                </EuiToolTip>
+              </EuiFlexItem>
+            </EuiFlexGroup>
           </EuiFlexItem>
         </EuiFlexGroup>
         <EuiSpacer />
@@ -533,11 +651,9 @@ function App({ http, notifications }: { http: HttpStart; notifications: Notifica
           <EuiFlexItem>
             <EuiFieldSearch
               placeholder="Query starts with…"
-              defaultValue={q}
-              onSearch={(v) => {
-                setQ(v);
-                setPage((p) => ({ ...p, index: 0 }));
-              }}
+              value={qDraft}
+              onChange={(e) => setQDraft(e.target.value)}
+              aria-label="Query starts with"
               fullWidth
             />
           </EuiFlexItem>
@@ -548,6 +664,20 @@ function App({ http, notifications }: { http: HttpStart; notifications: Notifica
               onChange={(e) => setClientDraft(e.target.value)}
               onSearch={(v) => {
                 setClient(v);
+                setPage((p) => ({ ...p, index: 0 }));
+              }}
+            />
+          </EuiFlexItem>
+          <EuiFlexItem grow={false}>
+            <EuiSelect
+              aria-label="Query segment"
+              value={segment}
+              options={[
+                { value: '', text: 'All segments' },
+                ...SEGMENTS.map((x) => ({ value: x, text: x[0].toUpperCase() + x.slice(1) })),
+              ]}
+              onChange={(e) => {
+                setSegment(e.target.value as Segment | '');
                 setPage((p) => ({ ...p, index: 0 }));
               }}
             />
@@ -621,8 +751,22 @@ function App({ http, notifications }: { http: HttpStart; notifications: Notifica
           <SettingsModal
             http={http}
             notifications={notifications}
+            range={{ from: range.start, to: range.end }}
             onClose={() => setSettingsOpen(false)}
-            onSaved={(saved) => applyGeneral(saved.general)}
+            onSaved={(saved) => {
+              applyGeneral(saved.general);
+              setJudgeOn(saved.judge.enabled);
+            }}
+          />
+        )}
+        {judging && (
+          <JudgeModal
+            http={http}
+            filters={{ q, client, segment, from: range.start, to: range.end }}
+            onClose={(judgedAny) => {
+              setJudging(false);
+              if (judgedAny) load(); // nDCG and Judged change
+            }}
           />
         )}
         {selected && (

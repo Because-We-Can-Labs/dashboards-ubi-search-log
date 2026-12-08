@@ -6,13 +6,23 @@
 import {
   clickStats,
   DEFAULT_GENERAL_SETTINGS,
+  DEFAULT_INDICES,
   DEFAULT_JUDGE_SETTINGS,
+  DEFAULT_SEGMENT_SETTINGS,
+  judgePrompt,
   mean,
   meanReciprocalRank,
   ndcg,
-  validateGeneralSettings,
+  readGrades,
+  readJevAnswers,
   scaleText,
+  segmentSummaries,
+  segmentThresholds,
+  toRelevance,
+  validateGeneralSettings,
+  validateIndices,
   validateJudgeSettings,
+  validateSegmentSettings,
 } from '.';
 
 describe('validateGeneralSettings', () => {
@@ -30,6 +40,16 @@ describe('validateGeneralSettings', () => {
   });
 });
 
+describe('confidence threshold', () => {
+  it('is checked for Jev only', () => {
+    const bad = { ...DEFAULT_JUDGE_SETTINGS, enabled: true, min_confidence: 1.5 };
+    expect(validateJudgeSettings(bad)).toEqual([]);
+    expect(validateJudgeSettings({ ...bad, provider: 'typesafe', model: 'jev-1.14.0' })).toEqual([
+      'confidence threshold must be between 0 and 1',
+    ]);
+  });
+});
+
 describe('scaleText', () => {
   it('lists the grades best first, one per line', () => {
     expect(scaleText('binary')).toBe(
@@ -44,28 +64,27 @@ describe('scaleText', () => {
 });
 
 describe('validateJudgeSettings', () => {
+  it('ignores the fields of a disabled judge', () => {
+    expect(validateJudgeSettings({ ...DEFAULT_JUDGE_SETTINGS, model: '', prompt: '' })).toEqual([]);
+  });
   it('defaults are valid', () => {
     expect(validateJudgeSettings(DEFAULT_JUDGE_SETTINGS)).toEqual([]);
   });
-  it('catches missing placeholders, model, bad URL and region', () => {
+  it('catches missing placeholders, model and document settings', () => {
     const errors = validateJudgeSettings({
       ...DEFAULT_JUDGE_SETTINGS,
+      enabled: true,
       model: ' ',
       prompt: 'rate {query}',
       provider: 'openai',
       base_url: 'localhost',
-      min_confidence: 1.5,
     });
     expect(errors).toEqual([
       'model is required',
       'base URL must be an http(s) URL',
-      'confidence threshold must be between 0 and 1',
       'prompt must contain {results}',
       'prompt must contain {scale}',
     ]);
-    expect(
-      validateJudgeSettings({ ...DEFAULT_JUDGE_SETTINGS, provider: 'bedrock', region: 'europe' })
-    ).toHaveLength(1);
   });
 });
 
@@ -115,5 +134,103 @@ describe('clickStats', () => {
   it('MRR counts searches without clicks as 0', () => {
     expect(meanReciprocalRank([clickStats([1]), clickStats([])])).toBe(0.5);
     expect(meanReciprocalRank([])).toBeNull();
+  });
+});
+
+describe('judging', () => {
+  it('maps every scale onto 0-3', () => {
+    expect([toRelevance(1, 'binary'), toRelevance(0, 'binary')]).toEqual([3, 0]);
+    expect([0, 1, 2].map((g) => toRelevance(g, 'wands'))).toEqual([0, 2, 3]);
+    expect([0, 1, 2, 3].map((g) => toRelevance(g, 'esci'))).toEqual([0, 1, 2, 3]);
+  });
+
+  it('fills the prompt', () => {
+    const p = judgePrompt(DEFAULT_JUDGE_SETTINGS, 'vitamin d', ['title: a', 'title: b']);
+    expect(p).toContain('A shopper searched for: vitamin d');
+    expect(p).toContain('[1] title: a\n[2] title: b');
+    expect(p).toContain('3 (Exact)');
+    expect(p).not.toMatch(/\{(query|results|scale)\}/);
+  });
+
+  it('accepts exactly one grade on the scale per result', () => {
+    const ok = {
+      grades: [
+        { result: 2, grade: 0, reason: 'no' },
+        { result: 1, grade: 3, reason: 'yes' },
+      ],
+    };
+    expect(readGrades(ok, 2, 'esci')).toEqual([
+      { grade: 3, reason: 'yes' },
+      { grade: 0, reason: 'no' },
+    ]);
+    expect(() => readGrades(ok, 3, 'esci')).toThrow('no grade for result 3');
+    expect(() => readGrades(ok, 2, 'wands')).toThrow('not on the wands scale');
+    expect(() => readGrades({ grades: [ok.grades[0], ok.grades[0]] }, 2, 'esci')).toThrow('twice');
+    expect(() => readGrades({ grades: [{ result: 9, grade: 1 }] }, 2, 'esci')).toThrow('unknown');
+    expect(() => readGrades('nope', 2, 'esci')).toThrow('no grades');
+  });
+
+  it('keeps Jev grades only at or above the threshold', () => {
+    const answers = {
+      r1: { choice: '3', probabilities: { '3': 0.9, '2': 0.1 } },
+      r2: { choice: '1', probabilities: { '1': 0.4, '0': 0.35, '2': 0.25 } },
+    };
+    expect(readJevAnswers(answers, 2, 'esci', 0.5)).toEqual([
+      { grade: 3, confidence: 0.9 },
+      { grade: null, confidence: 0.4 },
+    ]);
+    expect(readJevAnswers(answers, 2, 'esci', 0).map((g) => g.grade)).toEqual([3, 1]);
+    expect(() => readJevAnswers(answers, 3, 'esci', 0)).toThrow('result 3');
+  });
+});
+
+describe('validateIndices', () => {
+  it('takes names and read patterns, one plain name for judgments', () => {
+    expect(validateIndices(DEFAULT_INDICES)).toEqual([]);
+    expect(
+      validateIndices({
+        ...DEFAULT_INDICES,
+        queries: 'ubi_queries-*',
+        events: 'a,b',
+        judgments: 'my_judgments',
+      })
+    ).toEqual([]);
+    expect(
+      validateIndices({ ...DEFAULT_INDICES, queries: 'UBI', events: '', judgments: 'j-*' })
+    ).toHaveLength(3);
+  });
+  it('needs the documents index only while the judge is on', () => {
+    expect(validateIndices(DEFAULT_INDICES, true)).toEqual([
+      'documents index is required while the LLM judge is on',
+    ]);
+    expect(validateIndices({ ...DEFAULT_INDICES, docs_index: 'demo_products' }, true)).toEqual([]);
+    expect(
+      validateIndices({ ...DEFAULT_INDICES, docs_index: 'p', docs_fields: ' , ' }, true)
+    ).toEqual(['at least one text field is required']);
+  });
+});
+
+describe('query segments', () => {
+  // ties at 50 and 20 searches: each frequency lands wholly in one segment
+  const counts = [
+    { freq: 50, queries: 2 },
+    { freq: 20, queries: 3 },
+    { freq: 5, queries: 4 },
+    { freq: 1, queries: 30 },
+  ];
+  it('cuts at frequency values, ties staying together', () => {
+    expect(segmentThresholds(counts, DEFAULT_SEGMENT_SETTINGS)).toEqual({
+      t_head: 50,
+      t_torso: 20,
+    });
+    const [head, torso, tail] = segmentSummaries(counts, DEFAULT_SEGMENT_SETTINGS);
+    expect([head.queries, torso.queries, tail.queries]).toEqual([2, 3, 34]);
+    expect(head.traffic_share).toBeCloseTo(100 / 210);
+    expect(tail).toMatchObject({ freq_min: 1, freq_max: 5 });
+  });
+  it('rejects cuts out of order', () => {
+    expect(validateSegmentSettings(DEFAULT_SEGMENT_SETTINGS)).toEqual([]);
+    expect(validateSegmentSettings({ head: 60, torso: 40 })).toHaveLength(1);
+    expect(validateSegmentSettings({ head: 0, torso: 50 })).toHaveLength(1);
   });
 });

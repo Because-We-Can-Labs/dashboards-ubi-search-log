@@ -45,6 +45,39 @@ Dashboards version, add it to the workflow's `osd_version` matrix.
 `/api/ubi_search_log/searches`, `/api/ubi_search_log/searches/{id}` and `/api/ubi_search_log/settings`;
 request and response fields are snake_case, as OpenSearch Dashboards conventions ask.
 
+## LLM judge
+
+"Judge unjudged results" (enabled when the judge is on in Settings → LLM-as-judge) grades the
+(query, result) pairs of the searches matching the list's filters that have no judgment yet:
+"Judge 10", or "Judge all" in batches of 10 with Cancel. The judge reads each result's text from
+the documents index set in Settings → Indices; results not found there are skipped and counted.
+
+Providers: Anthropic (official SDK, structured output), OpenAI or a compatible API such as
+Ollama (`/chat/completions` with a strict JSON schema), and TypeSafe Jev (`/v1/systemone`, one
+choice question per result; grades below the confidence threshold stay unjudged). An answer
+that is not exactly one valid grade per result is discarded.
+
+Judgments go to `ubi_judgments` with `source: llm`, the grade on its own scale, the scale, the
+model and the reason. nDCG maps every scale onto 0–3, and a click judgment for the same result
+wins. `compute_judgments.py` replaces only the click judgments.
+
+## Settings and API keys
+
+Settings live in the `ubi_search_log_settings` index: one document each for `general`,
+`indices`, `segments`, `judge` and `api_keys`.
+
+- Indices: the UBI queries, events and judgments indices (defaults `ubi_queries`, `ubi_events`,
+  `ubi_judgments`; queries and events may be patterns), and the documents index the judge reads
+  result text from, with its id field and text fields.
+- Query segments: head / torso / tail. Queries are ranked by how often they were
+  searched; head covers the first 33% of all searches, torso the next 34%, tail the rest, and queries
+  searched equally often share a segment. The tab previews the split for the list's time range.
+ A judge API key is entered in Settings → LLM-as-judge and stored per provider
+(`PUT`/`DELETE /api/ubi_search_log/api_keys/{provider}`). It is write-only: no response ever
+contains it, only whether one is stored. It is **not encrypted**, so restrict read access to that
+index. A provider without a stored key falls back to the `UBI_JUDGE_API_KEY` environment variable
+of Dashboards.
+
 ## License
 
 Apache-2.0, see [LICENSE](LICENSE) and [NOTICE](NOTICE).

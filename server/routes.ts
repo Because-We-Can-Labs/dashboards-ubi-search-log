@@ -3,33 +3,54 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { createHash } from 'crypto';
 import { schema } from '@osd/config-schema';
 import { IRouter, OpenSearchClient } from '../../../src/core/server';
+import { judgeResults } from './judge';
 import {
   API_BASE,
   clickStats,
   DEFAULT_GENERAL_SETTINGS,
+  DEFAULT_INDICES,
   DEFAULT_JUDGE_SETTINGS,
+  DEFAULT_SEGMENT_SETTINGS,
+  docsFields,
+  FrequencyCount,
+  FrequencyResponse,
   GeneralSettings,
+  Graded,
+  gradeLabel,
+  Indices,
   JUDGE_API_KEY_ENV,
+  JudgeRunResult,
   JudgeSettings,
+  JudgmentInfo,
+  KEYED_PROVIDERS,
+  KeyedProvider,
+  KeyStatus,
   mean,
   meanReciprocalRank,
   ndcg,
   SearchDetailResponse,
+  SearchFilters,
   SearchListResponse,
   SearchRow,
+  Segment,
+  segmentOf,
+  SegmentSettings,
+  segmentThresholds,
   Settings,
   SettingsResponse,
+  toRelevance,
   UbiEvent,
+  UnjudgedCount,
   validateGeneralSettings,
+  validateIndices,
   validateJudgeSettings,
+  validateSegmentSettings,
 } from '../common';
 
-const QUERIES = 'ubi_queries';
-const EVENTS = 'ubi_events';
 const ORDINAL = 'event_attributes.position.ordinal';
-const JUDGMENTS = 'ubi_judgments'; // written by compute_judgments.py
 
 // the parts of OpenSearch responses these routes read
 interface Hits<T> {
@@ -51,10 +72,10 @@ interface EventAggs {
     };
   };
 }
-interface Judgment {
+interface Judgment extends JudgmentInfo {
   user_query: string;
   object_id: string;
-  relevance: number;
+  source: 'click' | 'llm'; // click docs from before source existed have none: read as click
 }
 
 /** The HTTP status of an OpenSearch client error, 500 for anything else. */
@@ -75,20 +96,35 @@ async function searchHits<T>(
   return res.body.hits;
 }
 
-/** user_query -> object_id -> relevance 0-3; empty when the index doesn't exist yet. */
-async function loadJudgments(client: OpenSearchClient, userQueries: string[]) {
-  const out = new Map<string, Map<string, number>>();
+type Judgments = Map<string, Map<string, JudgmentInfo>>;
+
+/**
+ * user_query -> object_id -> judgment; empty when the index doesn't exist yet.
+ * A click judgment wins over an LLM one for the same result: it is measured, not guessed.
+ */
+async function loadJudgments(
+  client: OpenSearchClient,
+  ix: Indices,
+  userQueries: string[],
+  complete = false
+) {
+  const out: Judgments = new Map();
   const queries = [...new Set(userQueries)];
   if (!queries.length) return out;
   try {
-    const hits = await searchHits<Judgment>(client, JUDGMENTS, {
+    // shortcut: one page of 10000; fine for demo data, page with search_after for more
+    const hits = await searchHits<Judgment>(client, ix.judgments, {
       size: 10000,
       query: { terms: { user_query: queries } },
-      _source: ['user_query', 'object_id', 'relevance'],
     });
+    // the judge must see every judgment, or it would pay to judge known results again
+    if (complete && hits.hits.length === 10000)
+      throw new Error('more than 10000 judgments for these searches: narrow the filters');
     for (const { _source: j } of hits.hits) {
-      const forQuery = out.get(j.user_query) ?? new Map<string, number>();
-      forQuery.set(j.object_id, j.relevance);
+      const forQuery = out.get(j.user_query) ?? new Map<string, JudgmentInfo>();
+      const { user_query: _q, object_id: _o, ...info } = j;
+      info.source = j.source ?? 'click';
+      if (forQuery.get(j.object_id)?.source !== 'click') forQuery.set(j.object_id, info);
       out.set(j.user_query, forQuery);
     }
   } catch (e) {
@@ -97,15 +133,15 @@ async function loadJudgments(client: OpenSearchClient, userQueries: string[]) {
   return out;
 }
 
-function relevances(
-  doc: QueryDoc,
-  judgments: Map<string, Map<string, number>>
-): Array<number | null> {
+const judgmentsOf = (doc: QueryDoc, judgments: Judgments) => {
   const j = judgments.get(doc.user_query ?? '');
   return (doc.query_response_hit_ids ?? []).map(
     (id) => (id != null ? j?.get(id) : undefined) ?? null
   );
-}
+};
+
+const relevances = (doc: QueryDoc, judgments: Judgments) =>
+  judgmentsOf(doc, judgments).map((j) => j?.relevance ?? null);
 
 interface QueryDoc {
   query_id: string;
@@ -117,17 +153,25 @@ interface QueryDoc {
   query_response_hit_ids?: Array<string | null>; // null when object_id_field isn't a _source field
 }
 
+/** The list page's filters as an OpenSearch bool filter on ubi_queries. */
+function searchFilter({ q, client, from, to }: SearchFilters) {
+  const filter: object[] = [{ range: { timestamp: { gte: from, lte: to } } }];
+  if (q) filter.push({ prefix: { user_query: { value: q, case_insensitive: true } } });
+  if (client) filter.push({ term: { client_id: client } });
+  return filter;
+}
+
 interface EventSummary {
   positions: number[];
   actions: Record<string, number>;
 }
 
 /** Click positions and action counts per query_id, in one aggregation. */
-async function summarizeEvents(client: OpenSearchClient, queryIds: string[]) {
+async function summarizeEvents(client: OpenSearchClient, ix: Indices, queryIds: string[]) {
   const out = new Map<string, EventSummary>();
   if (!queryIds.length) return out;
   const { body }: { body: EventAggs } = await client.search({
-    index: EVENTS,
+    index: ix.events,
     body: {
       size: 0,
       query: { terms: { query_id: queryIds } },
@@ -162,7 +206,7 @@ function toRow(
   ev: EventSummary | undefined,
   rel: Array<number | null>,
   cutoff: number
-): SearchRow {
+): Omit<SearchRow, 'segment'> {
   return {
     ndcg: ndcg(rel, cutoff),
     judged: rel.filter((r) => r != null).length,
@@ -182,13 +226,33 @@ function toRow(
 const SETTINGS_INDEX = 'ubi_search_log_settings';
 
 /** One doc per section; a section never saved reads as its defaults. */
-async function readSection<T>(client: OpenSearchClient, id: string, defaults: T): Promise<T> {
+const segmentSchema = schema.oneOf(
+  [schema.literal(''), schema.literal('head'), schema.literal('torso'), schema.literal('tail')],
+  { defaultValue: '' }
+);
+
+interface FrequencyAggs {
+  aggregations?: {
+    q: { buckets: Array<{ key: string; doc_count: number }>; sum_other_doc_count: number };
+  };
+}
+
+async function readSection<T extends object>(
+  client: OpenSearchClient,
+  id: string,
+  defaults: T
+): Promise<T> {
   try {
     const { body }: { body: { _source: Partial<T> } } = await client.get({
       index: SETTINGS_INDEX,
       id,
     });
-    return { ...defaults, ...body._source };
+    // only the fields defaults knows: a field removed from the plugin may still be stored,
+    // and sending it back with the next save would fail validation
+    const out = { ...defaults };
+    for (const k of Object.keys(defaults) as Array<keyof T>)
+      if (body._source[k] !== undefined) out[k] = body._source[k] as T[keyof T];
+    return out;
   } catch (e) {
     if (statusOf(e) === 404) return defaults; // nothing saved yet, or no index yet
     throw e;
@@ -198,16 +262,42 @@ async function readSection<T>(client: OpenSearchClient, id: string, defaults: T)
 const readGeneral = (client: OpenSearchClient) =>
   readSection<GeneralSettings>(client, 'general', DEFAULT_GENERAL_SETTINGS);
 
+const readSegments = (client: OpenSearchClient) =>
+  readSection<SegmentSettings>(client, 'segments', DEFAULT_SEGMENT_SETTINGS);
+
+const readIndices = (client: OpenSearchClient) =>
+  readSection<Indices>(client, 'indices', DEFAULT_INDICES);
+
 async function readSettings(client: OpenSearchClient): Promise<Settings> {
   return {
     general: await readGeneral(client),
+    indices: await readIndices(client),
+    segments: await readSegments(client),
     judge: await readSection<JudgeSettings>(client, 'judge', DEFAULT_JUDGE_SETTINGS),
   };
 }
 
-const settingsResponse = (settings: Settings): SettingsResponse => ({
+// stored keys sit in their own settings doc; nothing here ever returns them, only KeyStatus
+const KEYS_ID = 'api_keys';
+type StoredKeys = Partial<Record<KeyedProvider, string>>;
+const NO_KEYS: StoredKeys = { anthropic: undefined, openai: undefined, typesafe: undefined };
+const readStoredKeys = (client: OpenSearchClient) =>
+  readSection<StoredKeys>(client, KEYS_ID, NO_KEYS);
+
+async function keyStatus(client: OpenSearchClient): Promise<KeyStatus> {
+  const stored = await readStoredKeys(client);
+  const env = Boolean(process.env[JUDGE_API_KEY_ENV]);
+  const status = {} as KeyStatus;
+  for (const p of KEYED_PROVIDERS) status[p] = stored[p] ? 'stored' : env ? 'env' : null;
+  return status;
+}
+
+const settingsResponse = async (
+  client: OpenSearchClient,
+  settings: Settings
+): Promise<SettingsResponse> => ({
   ...settings,
-  api_key_configured: Boolean(process.env[JUDGE_API_KEY_ENV]),
+  api_keys: await keyStatus(client),
 });
 
 export function defineRoutes(router: IRouter) {
@@ -215,8 +305,8 @@ export function defineRoutes(router: IRouter) {
     { path: `${API_BASE}/settings`, validate: false },
     async (context, request, response) => {
       try {
-        const settings = await readSettings(context.core.opensearch.client.asCurrentUser);
-        return response.ok({ body: settingsResponse(settings) });
+        const os: OpenSearchClient = context.core.opensearch.client.asCurrentUser;
+        return response.ok({ body: await settingsResponse(os, await readSettings(os)) });
       } catch (e) {
         return response.customError({ statusCode: statusOf(e), body: { message: messageOf(e) } });
       }
@@ -234,17 +324,27 @@ export function defineRoutes(router: IRouter) {
             page_size: schema.oneOf([schema.literal(25), schema.literal(50), schema.literal(100)]),
             ndcg_cutoff: schema.number({ min: 1, max: 100 }),
           }),
+          segments: schema.object({
+            head: schema.number(),
+            torso: schema.number(),
+          }),
+          indices: schema.object({
+            queries: schema.string({ maxLength: 255 }),
+            events: schema.string({ maxLength: 255 }),
+            judgments: schema.string({ maxLength: 255 }),
+            docs_index: schema.string({ maxLength: 255 }),
+            docs_id_field: schema.string({ maxLength: 255 }),
+            docs_fields: schema.string({ maxLength: 1000 }),
+          }),
           judge: schema.object({
             enabled: schema.boolean(),
             provider: schema.oneOf([
               schema.literal('anthropic'),
-              schema.literal('bedrock'),
               schema.literal('openai'),
               schema.literal('typesafe'),
             ]),
             model: schema.string({ maxLength: 200 }),
             base_url: schema.string({ maxLength: 500 }),
-            region: schema.string({ maxLength: 50 }),
             scale: schema.oneOf([
               schema.literal('binary'),
               schema.literal('wands'),
@@ -260,6 +360,8 @@ export function defineRoutes(router: IRouter) {
       const settings: Settings = request.body;
       const errors = [
         ...validateGeneralSettings(settings.general),
+        ...validateIndices(settings.indices, settings.judge.enabled),
+        ...validateSegmentSettings(settings.segments),
         ...validateJudgeSettings(settings.judge),
       ];
       if (errors.length) return response.badRequest({ body: { message: errors.join('; ') } });
@@ -268,7 +370,80 @@ export function defineRoutes(router: IRouter) {
         for (const [id, body] of Object.entries(settings)) {
           await os.index({ index: SETTINGS_INDEX, id, body, refresh: 'wait_for' });
         }
-        return response.ok({ body: settingsResponse(settings) });
+        return response.ok({ body: await settingsResponse(os, settings) });
+      } catch (e) {
+        return response.customError({ statusCode: statusOf(e), body: { message: messageOf(e) } });
+      }
+    }
+  );
+
+  const keyParams = schema.object({
+    provider: schema.oneOf([
+      schema.literal('anthropic'),
+      schema.literal('openai'),
+      schema.literal('typesafe'),
+    ]),
+  });
+
+  // write-only: set (value) or remove (no value) one provider's key, answer with KeyStatus only
+  async function setKey(os: OpenSearchClient, provider: KeyedProvider, value?: string) {
+    const stored = await readStoredKeys(os);
+    if (value) stored[provider] = value;
+    else delete stored[provider];
+    await os.index({ index: SETTINGS_INDEX, id: KEYS_ID, body: stored, refresh: 'wait_for' });
+    return keyStatus(os);
+  }
+
+  router.put(
+    {
+      path: `${API_BASE}/api_keys/{provider}`,
+      validate: {
+        params: keyParams,
+        body: schema.object({ api_key: schema.string({ minLength: 1, maxLength: 2000 }) }),
+      },
+    },
+    async (context, request, response) => {
+      try {
+        const os: OpenSearchClient = context.core.opensearch.client.asCurrentUser;
+        const status = await setKey(os, request.params.provider, request.body.api_key.trim());
+        return response.ok({ body: status });
+      } catch (e) {
+        return response.customError({ statusCode: statusOf(e), body: { message: messageOf(e) } });
+      }
+    }
+  );
+
+  router.delete(
+    { path: `${API_BASE}/api_keys/{provider}`, validate: { params: keyParams } },
+    async (context, request, response) => {
+      try {
+        const os: OpenSearchClient = context.core.opensearch.client.asCurrentUser;
+        const status = await setKey(os, request.params.provider);
+        return response.ok({ body: status });
+      } catch (e) {
+        return response.customError({ statusCode: statusOf(e), body: { message: messageOf(e) } });
+      }
+    }
+  );
+
+  // how many queries were searched how often, over a time range: the input for query segments
+  router.get(
+    {
+      path: `${API_BASE}/segments/frequencies`,
+      validate: {
+        query: schema.object({
+          from: schema.string({ defaultValue: 'now-30d' }),
+          to: schema.string({ defaultValue: 'now' }),
+        }),
+      },
+    },
+    async (context, request, response) => {
+      const os: OpenSearchClient = context.core.opensearch.client.asCurrentUser;
+      try {
+        const { from, to } = request.query;
+        const { counts, approximate } = await queryFrequencies(os, await readIndices(os), from, to);
+        const out: FrequencyResponse = { counts, approximate };
+        return response.ok({ body: out });
       } catch (e) {
         return response.customError({ statusCode: statusOf(e), body: { message: messageOf(e) } });
       }
@@ -284,38 +459,41 @@ export function defineRoutes(router: IRouter) {
           client: schema.string({ defaultValue: '' }),
           from: schema.string({ defaultValue: 'now-30d' }),
           to: schema.string({ defaultValue: 'now' }),
+          segment: segmentSchema,
           page: schema.number({ defaultValue: 0, min: 0 }),
           size: schema.number({ defaultValue: 50, min: 1, max: 500 }),
         }),
       },
     },
     async (context, request, response) => {
-      const { q, client: clientFilter, from, to, page, size } = request.query;
+      const { page, size, ...filters } = request.query;
       const os: OpenSearchClient = context.core.opensearch.client.asCurrentUser;
-      const filter: object[] = [{ range: { timestamp: { gte: from, lte: to } } }];
-      if (q) filter.push({ prefix: { user_query: { value: q, case_insensitive: true } } });
-      if (clientFilter) filter.push({ term: { client_id: clientFilter } });
       try {
-        const hits = await searchHits<QueryDoc>(os, QUERIES, {
+        const ix = await readIndices(os);
+        const segments = await segmentLookup(os, ix, filters);
+        const hits = await searchHits<QueryDoc>(os, ix.queries, {
           from: page * size,
           size,
           track_total_hits: true,
           sort: [{ timestamp: 'desc' }],
-          query: { bool: { filter } },
+          query: segments.query,
         });
         const docs = hits.hits.map((h) => h._source);
         const events = await summarizeEvents(
           os,
+          ix,
           docs.map((d) => d.query_id)
         );
         const judgments = await loadJudgments(
           os,
+          ix,
           docs.map((d) => d.user_query ?? '')
         );
         const { ndcg_cutoff: cutoff } = await readGeneral(os);
-        const searches = docs.map((d) =>
-          toRow(d, events.get(d.query_id), relevances(d, judgments), cutoff)
-        );
+        const searches = docs.map((d) => ({
+          ...toRow(d, events.get(d.query_id), relevances(d, judgments), cutoff),
+          segment: segments.of(d.user_query ?? ''),
+        }));
         const result: SearchListResponse = {
           total: hits.total.value,
           searches,
@@ -338,13 +516,14 @@ export function defineRoutes(router: IRouter) {
       const os: OpenSearchClient = context.core.opensearch.client.asCurrentUser;
       const { id } = request.params;
       try {
-        const found = await searchHits<QueryDoc>(os, QUERIES, {
+        const ix = await readIndices(os);
+        const found = await searchHits<QueryDoc>(os, ix.queries, {
           size: 1,
           query: { term: { query_id: id } },
         });
         const doc: QueryDoc | undefined = found.hits[0]?._source;
         if (!doc) return response.notFound({ body: { message: `no search ${id}` } });
-        const eventHits = await searchHits<UbiEvent>(os, EVENTS, {
+        const eventHits = await searchHits<UbiEvent>(os, ix.events, {
           size: 1000,
           sort: [{ timestamp: 'asc' }],
           query: { term: { query_id: id } },
@@ -355,12 +534,13 @@ export function defineRoutes(router: IRouter) {
           .map((e) => Number(e.event_attributes?.position?.ordinal));
         const actions: Record<string, number> = {};
         for (const e of events) actions[e.action_name] = (actions[e.action_name] ?? 0) + 1;
-        const rel = relevances(doc, await loadJudgments(os, [doc.user_query ?? '']));
+        const judgments = await loadJudgments(os, ix, [doc.user_query ?? '']);
+        const rel = relevances(doc, judgments);
         const result: SearchDetailResponse = {
           search: toRow(doc, { positions, actions }, rel, (await readGeneral(os)).ndcg_cutoff),
           query: doc.query ?? '',
           hit_ids: doc.query_response_hit_ids ?? [],
-          relevance: rel,
+          judgments: judgmentsOf(doc, judgments),
           events,
         };
         return response.ok({ body: result });
@@ -369,4 +549,293 @@ export function defineRoutes(router: IRouter) {
       }
     }
   );
+
+  const filterSchema = {
+    q: schema.string({ defaultValue: '' }),
+    client: schema.string({ defaultValue: '' }),
+    from: schema.string({ defaultValue: 'now-30d' }),
+    to: schema.string({ defaultValue: 'now' }),
+    segment: segmentSchema,
+  };
+
+  router.get(
+    { path: `${API_BASE}/judge/unjudged`, validate: { query: schema.object(filterSchema) } },
+    async (context, request, response) => {
+      const os: OpenSearchClient = context.core.opensearch.client.asCurrentUser;
+      try {
+        const judge = await readSection<JudgeSettings>(os, 'judge', DEFAULT_JUDGE_SETTINGS);
+        if (!judge.enabled) return response.badRequest({ body: { message: 'the judge is off' } });
+        const c = await unjudged(os, await readIndices(os), request.query);
+        const body: UnjudgedCount = {
+          pairs: c.pairs.length,
+          queries: new Set(c.pairs.map((p) => p.query)).size,
+          searches: c.searches,
+          no_document: c.noDocument,
+        };
+        return response.ok({ body });
+      } catch (e) {
+        return response.customError({ statusCode: statusOf(e), body: { message: messageOf(e) } });
+      }
+    }
+  );
+
+  router.post(
+    {
+      path: `${API_BASE}/judge`,
+      validate: {
+        body: schema.object({
+          filters: schema.object(filterSchema),
+          limit: schema.number({ min: 1, max: 100 }),
+        }),
+      },
+    },
+    async (context, request, response) => {
+      const os: OpenSearchClient = context.core.opensearch.client.asCurrentUser;
+      try {
+        const judge = await readSection<JudgeSettings>(os, 'judge', DEFAULT_JUDGE_SETTINGS);
+        const problems = validateJudgeSettings(judge);
+        if (!judge.enabled) problems.unshift('the judge is off');
+        if (problems.length) return response.badRequest({ body: { message: problems.join('; ') } });
+        const apiKey =
+          (await readStoredKeys(os))[judge.provider as KeyedProvider] ??
+          process.env[JUDGE_API_KEY_ENV];
+        // an OpenAI-compatible server such as Ollama may need no key
+        if (!apiKey && judge.provider !== 'openai')
+          return response.badRequest({ body: { message: `no API key for ${judge.provider}` } });
+        const ix = await readIndices(os);
+        problems.push(...validateIndices(ix, true));
+        if (problems.length) return response.badRequest({ body: { message: problems.join('; ') } });
+        const c = await unjudged(os, ix, request.body.filters);
+        const body = await judgePairs(
+          os,
+          ix,
+          judge,
+          apiKey,
+          c.pairs.slice(0, request.body.limit),
+          c.texts
+        );
+        body.remaining = c.pairs.length - body.judged - body.uncertain;
+        return response.ok({ body });
+      } catch (e) {
+        return response.customError({ statusCode: statusOf(e), body: { message: messageOf(e) } });
+      }
+    }
+  );
+}
+
+interface Pair {
+  query: string;
+  id: string;
+}
+
+/** How often each query was searched over a time range: the input for query segments. */
+async function queryFrequencies(os: OpenSearchClient, ix: Indices, from: string, to: string) {
+  // shortcut: counts the 10000 most searched queries; rarer ones count as tail (approximate
+  // is set). Upgrade to a composite aggregation if that matters.
+  const { body }: { body: FrequencyAggs } = await os.search({
+    index: ix.queries,
+    body: {
+      size: 0,
+      query: { range: { timestamp: { gte: from, lte: to } } },
+      aggs: { q: { terms: { field: 'user_query', size: 10000 } } },
+    },
+  });
+  const byQuery = new Map<string, number>();
+  for (const b of body.aggregations?.q.buckets ?? []) {
+    if (b.key.trim()) byQuery.set(b.key, b.doc_count);
+  }
+  const byFreq = new Map<number, number>();
+  for (const n of byQuery.values()) byFreq.set(n, (byFreq.get(n) ?? 0) + 1);
+  return {
+    byQuery,
+    counts: [...byFreq].map(([freq, queries]): FrequencyCount => ({ freq, queries })),
+    approximate: (body.aggregations?.q.sum_other_doc_count ?? 0) > 0,
+  };
+}
+
+/** The segment of each query over the filters' time range, and the query clause for a segment. */
+async function segmentLookup(os: OpenSearchClient, ix: Indices, f: SearchFilters) {
+  const { byQuery, counts } = await queryFrequencies(os, ix, f.from, f.to);
+  const t = segmentThresholds(counts, await readSegments(os));
+  const of = (q: string) => segmentOf(byQuery.get(q) ?? 0, t);
+  const inSegment = (seg: Segment) => [...byQuery.keys()].filter((q) => of(q) === seg);
+  const filter: object[] = searchFilter(f);
+  const mustNot: object[] = [];
+  // queries outside the counted ones are tail, so tail is "neither head nor torso"
+  if (f.segment === 'tail')
+    mustNot.push({ terms: { user_query: [...inSegment('head'), ...inSegment('torso')] } });
+  else if (f.segment) filter.push({ terms: { user_query: inSegment(f.segment) } });
+  return { of, query: { bool: { filter, must_not: mustNot } } };
+}
+
+/**
+ * Unjudged (query, result) pairs of the searches matching the filters, newest search first,
+ * and the text the judge reads for each result. Pairs whose result is not in the documents
+ * index are only counted: there is nothing to judge.
+ */
+async function unjudged(os: OpenSearchClient, ix: Indices, filters: SearchFilters) {
+  // shortcut: scans the newest 10000 matching searches; page with search_after for more
+  const hits = await searchHits<QueryDoc>(os, ix.queries, {
+    size: 10000,
+    sort: [{ timestamp: 'desc' }],
+    query: (await segmentLookup(os, ix, filters)).query,
+    _source: ['user_query', 'query_response_hit_ids'],
+  });
+  const docs = hits.hits.map((h) => h._source);
+  const judgments = await loadJudgments(
+    os,
+    ix,
+    docs.map((d) => d.user_query ?? ''),
+    true
+  );
+  const seen = new Set<string>();
+  const candidates: Pair[] = [];
+  for (const d of docs) {
+    const query = d.user_query ?? '';
+    for (const id of d.query_response_hit_ids ?? []) {
+      const key = `${query}\u0000${id}`;
+      if (id == null || !query || seen.has(key) || judgments.get(query)?.has(id)) continue;
+      seen.add(key);
+      candidates.push({ query, id });
+    }
+  }
+  const texts = await documentTexts(os, ix, [...new Set(candidates.map((p) => p.id))]);
+  const pairs = candidates.filter((p) => texts.has(p.id));
+  return { pairs, texts, searches: docs.length, noDocument: candidates.length - pairs.length };
+}
+
+/** object id -> "field: value · field: value" from the documents index; missing ids absent. */
+async function documentTexts(os: OpenSearchClient, s: Indices, ids: string[]) {
+  const out = new Map<string, string>();
+  // an empty index name would search every index
+  if (!ids.length || !s.docs_index) return out;
+  const fields = docsFields(s);
+  const byId = s.docs_id_field === '_id';
+  try {
+    // shortcut: up to 10000 distinct results per scan
+    const res: {
+      body: { hits: { hits: Array<{ _id: string; _source: Record<string, unknown> }> } };
+    } = await os.search({
+      index: s.docs_index,
+      body: {
+        size: Math.min(ids.length, 10000),
+        query: byId ? { ids: { values: ids } } : { terms: { [s.docs_id_field]: ids } },
+        _source: byId ? fields : [...fields, s.docs_id_field],
+      },
+    });
+    for (const h of res.body.hits.hits) {
+      const id = byId ? h._id : String(h._source[s.docs_id_field]);
+      const parts = fields
+        .filter((f) => h._source[f] != null && h._source[f] !== '')
+        .map((f) => `${f}: ${[h._source[f]].flat().join(', ')}`);
+      if (parts.length) out.set(id, parts.join(' · '));
+    }
+  } catch (e) {
+    if (statusOf(e) !== 404) throw e; // no such index: every result counts as without document
+  }
+  return out;
+}
+
+const JUDGMENT_FIELDS = {
+  user_query: { type: 'keyword' },
+  object_id: { type: 'keyword' },
+  relevance: { type: 'byte' },
+  source: { type: 'keyword' },
+  grade: { type: 'byte' },
+  scale: { type: 'keyword' },
+  provider: { type: 'keyword' },
+  model: { type: 'keyword' },
+  reason: { type: 'text' },
+  confidence: { type: 'float' },
+  judged_at: { type: 'date' },
+};
+
+/** Creates ubi_judgments, or adds the LLM fields to the one compute_judgments.py made. */
+async function ensureJudgmentsIndex(os: OpenSearchClient, index: string) {
+  const { body: exists }: { body: boolean } = await os.indices.exists({ index });
+  if (exists) await os.indices.putMapping({ index, body: { properties: JUDGMENT_FIELDS } });
+  else
+    await os.indices.create({
+      index,
+      body: { mappings: { properties: JUDGMENT_FIELDS } },
+    });
+}
+
+/** Judges the pairs, one call per query, and stores every answer as an llm judgment. */
+async function judgePairs(
+  os: OpenSearchClient,
+  ix: Indices,
+  s: JudgeSettings,
+  apiKey: string | undefined,
+  pairs: Pair[],
+  texts: Map<string, string>
+): Promise<JudgeRunResult> {
+  const result: JudgeRunResult = {
+    judged: 0,
+    uncertain: 0,
+    failed: 0,
+    remaining: 0,
+    errors: [],
+    items: [],
+  };
+  const byQuery = new Map<string, string[]>();
+  for (const p of pairs) byQuery.set(p.query, [...(byQuery.get(p.query) ?? []), p.id]);
+  await ensureJudgmentsIndex(os, ix.judgments);
+  for (const [query, ids] of byQuery) {
+    let graded: Graded[];
+    try {
+      graded = await judgeResults(
+        s,
+        apiKey,
+        query,
+        ids.map((id) => texts.get(id) ?? '')
+      );
+    } catch (e) {
+      result.failed += ids.length;
+      if (result.errors.length < 5) result.errors.push(`"${query}": ${messageOf(e)}`);
+      continue;
+    }
+    const judgedAt = new Date().toISOString();
+    const body = ids.flatMap((id, i) => {
+      const g = graded[i];
+      const doc = {
+        user_query: query,
+        object_id: id,
+        source: 'llm',
+        relevance: g.grade == null ? null : toRelevance(g.grade, s.scale),
+        grade: g.grade,
+        scale: s.scale,
+        provider: s.provider,
+        model: s.model,
+        reason: g.reason,
+        confidence: g.confidence,
+        judged_at: judgedAt,
+      };
+      // one doc per (query, result), so judging again replaces it
+      const _id = 'llm-' + createHash('sha1').update(`${query}\u0000${id}`).digest('hex');
+      return [{ index: { _index: ix.judgments, _id } }, doc];
+    });
+    const { body: written }: { body: { errors: boolean } } = await os.bulk({
+      body,
+      refresh: 'wait_for',
+    });
+    if (written.errors) {
+      result.failed += ids.length;
+      if (result.errors.length < 5) result.errors.push(`"${query}": storing the judgments failed`);
+      continue;
+    }
+    ids.forEach((id, i) =>
+      result.items.push({
+        query,
+        document: texts.get(id) ?? id,
+        grade: graded[i].grade,
+        label: gradeLabel(s.scale, graded[i].grade),
+        reason: graded[i].reason ?? '',
+      })
+    );
+    const uncertain = graded.filter((g) => g.grade == null).length;
+    result.uncertain += uncertain;
+    result.judged += ids.length - uncertain;
+  }
+  return result;
 }
