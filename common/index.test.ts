@@ -10,6 +10,8 @@ import {
   DEFAULT_JUDGE_SETTINGS,
   DEFAULT_SEGMENT_SETTINGS,
   judgePrompt,
+  linearContributions,
+  ltrRescoreOf,
   mean,
   meanReciprocalRank,
   ndcg,
@@ -232,5 +234,49 @@ describe('query segments', () => {
     expect(validateSegmentSettings(DEFAULT_SEGMENT_SETTINGS)).toEqual([]);
     expect(validateSegmentSettings({ head: 60, torso: 40 })).toHaveLength(1);
     expect(validateSegmentSettings({ head: 0, torso: 50 })).toHaveLength(1);
+  });
+});
+
+describe('LTR explanation', () => {
+  const rescore = {
+    window_size: 100,
+    query: { rescore_query: { sltr: { model: 'm', params: { keywords: 'zinc' } } } },
+  };
+
+  it('finds the sltr rescore in the stored request, as a list or an object', () => {
+    for (const r of [[rescore], rescore]) {
+      expect(ltrRescoreOf(JSON.stringify({ query: {}, rescore: r }))).toEqual({
+        model: 'm',
+        params: { keywords: 'zinc' },
+        rescore,
+      });
+    }
+  });
+
+  it('is null without an LTR model, or for a request that is not JSON', () => {
+    expect(ltrRescoreOf(JSON.stringify({ query: { match_all: {} } }))).toBeNull();
+    expect(
+      ltrRescoreOf(JSON.stringify({ rescore: [{ query: { rescore_query: { match_all: {} } } }] }))
+    ).toBeNull();
+    expect(ltrRescoreOf('not json')).toBeNull();
+  });
+
+  it('splits a linear score into weight × value, unmatched features adding 0', () => {
+    const f = linearContributions(
+      { a: 2, b: 0.5 },
+      [
+        { name: 'a', value: 1.5 },
+        { name: 'b', value: null },
+      ],
+      3
+    );
+    expect(f).toEqual([
+      { name: 'a', value: 1.5, contribution: 3 },
+      { name: 'b', value: null, contribution: 0 },
+    ]);
+  });
+
+  it('refuses a split that does not add up to the score', () => {
+    expect(() => linearContributions({ a: 2 }, [{ name: 'a', value: 1 }], 5)).toThrow(/add up/);
   });
 });

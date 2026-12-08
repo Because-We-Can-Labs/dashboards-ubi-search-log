@@ -28,6 +28,11 @@ import {
   KEYED_PROVIDERS,
   KeyedProvider,
   KeyStatus,
+  LtrExplanationResponse,
+  LtrFeature,
+  LtrResponse,
+  ltrSplitter,
+  ltrRescoreOf,
   mean,
   meanReciprocalRank,
   ndcg,
@@ -53,6 +58,17 @@ import {
 const ORDINAL = 'event_attributes.position.ordinal';
 
 // the parts of OpenSearch responses these routes read
+interface LtrStoreModel {
+  name: string;
+  model: {
+    feature_set: { name: string; features: Array<{ name: string }> };
+    model: {
+      type: string;
+      definition: unknown; // linear: { feature: weight }
+      feature_normalizers?: Record<string, unknown>;
+    };
+  };
+}
 interface Hits<T> {
   hits: { total: { value: number }; hits: Array<{ _source: T }> };
 }
@@ -420,6 +436,60 @@ export function defineRoutes(router: IRouter) {
         const os: OpenSearchClient = context.core.opensearch.client.asCurrentUser;
         const status = await setKey(os, request.params.provider);
         return response.ok({ body: status });
+      } catch (e) {
+        return response.customError({ statusCode: statusOf(e), body: { message: messageOf(e) } });
+      }
+    }
+  );
+
+  // the LTR tab: shown only when opensearch-ltr is installed
+  router.get({ path: `${API_BASE}/ltr`, validate: false }, async (context, request, response) => {
+    const os: OpenSearchClient = context.core.opensearch.client.asCurrentUser;
+    try {
+      const { body: plugins }: { body: Array<{ component: string }> } = await os.cat.plugins({
+        format: 'json',
+        h: 'component',
+      });
+      const out: LtrResponse = { installed: false, models: [] };
+      if (plugins.some((p) => p.component === 'opensearch-ltr')) {
+        out.installed = true;
+        // shortcut: first 1000 models of the default store, enough for any real feature store
+        const { body } = await os.transport.request({
+          method: 'GET',
+          path: '/_ltr/_model',
+          querystring: { size: 1000 },
+        });
+        out.models = (body as Hits<LtrStoreModel>).hits.hits.map(({ _source: m }) => ({
+          name: m.name,
+          feature_set: m.model.feature_set.name,
+          features: m.model.feature_set.features.map((f) => f.name),
+          type: m.model.model.type,
+        }));
+      }
+      return response.ok({ body: out });
+    } catch (e) {
+      return response.customError({ statusCode: statusOf(e), body: { message: messageOf(e) } });
+    }
+  });
+
+  // the details view's LTR section: the stored rescore replayed on the result documents
+  router.get(
+    {
+      path: `${API_BASE}/searches/{id}/ltr`,
+      validate: { params: schema.object({ id: schema.string() }) },
+    },
+    async (context, request, response) => {
+      const os: OpenSearchClient = context.core.opensearch.client.asCurrentUser;
+      try {
+        const ix = await readIndices(os);
+        const found = await searchHits<QueryDoc>(os, ix.queries, {
+          size: 1,
+          query: { term: { query_id: request.params.id } },
+        });
+        const doc = found.hits[0]?._source;
+        if (!doc) return response.notFound({ body: { message: `no search ${request.params.id}` } });
+        const out = await explainLtr(os, ix, doc);
+        return response.ok({ body: out });
       } catch (e) {
         return response.customError({ statusCode: statusOf(e), body: { message: messageOf(e) } });
       }
@@ -838,4 +908,93 @@ async function judgePairs(
     result.judged += ids.length - uncertain;
   }
   return result;
+}
+
+/**
+ * Re-runs a search's LTR rescore on the documents it showed, logging each feature, and splits
+ * each score by feature when the model is linear. The scores are today's, not the user's.
+ */
+async function explainLtr(
+  os: OpenSearchClient,
+  ix: Indices,
+  doc: QueryDoc
+): Promise<LtrExplanationResponse> {
+  const found = ltrRescoreOf(doc.query ?? '');
+  if (!found) return { ltr: null };
+  // UBI doesn't store the index searched: the replay needs the configured catalog
+  if (!ix.docs_index) return { ltr: null, needs_docs_index: found.model };
+  const { body: stored } = await os.transport.request({
+    method: 'GET',
+    path: `/_ltr/_model/${encodeURIComponent(found.model)}`,
+  });
+  const m = (stored as { _source: LtrStoreModel })._source.model;
+  const splitter = ltrSplitter(
+    m.model.type,
+    m.model.definition,
+    m.model.feature_normalizers,
+    m.feature_set.features.map((f) => f.name)
+  );
+  const inner = (found.rescore.query ?? {}) as Record<string, unknown>;
+
+  const ids = (doc.query_response_hit_ids ?? []).filter((x): x is string => x != null);
+  const byId = ix.docs_id_field === '_id';
+  const res: {
+    body: {
+      hits: {
+        hits: Array<{
+          _id: string;
+          _score: number;
+          _source: Record<string, unknown>;
+          fields?: { _ltrlog?: Array<{ f: Array<{ name: string; value?: number }> }> };
+        }>;
+      };
+    };
+  } = ids.length
+    ? await os.search({
+        index: ix.docs_index,
+        body: {
+          size: ids.length,
+          query: byId ? { ids: { values: ids } } : { terms: { [ix.docs_id_field]: ids } },
+          _source: byId ? false : [ix.docs_id_field],
+          // the model's score alone, whatever weights the search gave the two stages
+          rescore: {
+            window_size: ids.length,
+            query: { ...inner, query_weight: 0, rescore_query_weight: 1 },
+          },
+          ext: { ltr_log: { log_specs: { name: 'f', rescore_index: 0 } } },
+        },
+      })
+    : { body: { hits: { hits: [] } } };
+
+  const texts = await documentTexts(os, ix, ids);
+  const scored = new Map(
+    res.body.hits.hits.map((h) => [byId ? h._id : String(h._source[ix.docs_id_field]), h])
+  );
+  const hits = (doc.query_response_hit_ids ?? []).map((id, i) => {
+    const h = id == null ? undefined : scored.get(id);
+    const logged = (h?.fields?._ltrlog?.[0]?.f ?? []).map((f) => ({
+      name: f.name,
+      value: f.value ?? null,
+    }));
+    const features: LtrFeature[] =
+      h && splitter.method
+        ? splitter.split(logged, h._score)
+        : logged.map((f) => ({ ...f, contribution: null }));
+    const text = (id != null && texts.get(id)) || '';
+    return { rank: i + 1, id: id ?? '—', text, score: h?._score ?? null, features };
+  });
+  return {
+    ltr: {
+      model: found.model,
+      type: m.model.type,
+      feature_set: m.feature_set.name,
+      params: found.params,
+      split: splitter.method !== null,
+      method: splitter.method,
+      base: splitter.method ? splitter.base : 0,
+      unsplit_reason: splitter.method ? null : splitter.reason,
+      mixed: Number(inner.query_weight ?? 1) !== 0,
+      hits,
+    },
+  };
 }

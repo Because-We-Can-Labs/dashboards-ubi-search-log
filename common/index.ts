@@ -3,6 +3,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { RawXgboost, xgboostShap, xgboostUnsupported } from './tree_shap';
+
 export const PLUGIN_ID = 'ubiSearchLog';
 export const PLUGIN_NAME = 'UBI Search Log';
 export const API_BASE = '/api/ubi_search_log';
@@ -425,6 +427,19 @@ export interface FrequencyResponse {
   approximate: boolean; // more distinct queries than were counted
 }
 
+// models in the opensearch-ltr feature store; installed is false when the plugin is absent
+export interface LtrModel {
+  name: string;
+  feature_set: string;
+  features: string[];
+  type: string; // e.g. model/xgboost+json+raw
+}
+
+export interface LtrResponse {
+  installed: boolean;
+  models: LtrModel[];
+}
+
 export interface Settings {
   general: GeneralSettings;
   indices: Indices;
@@ -527,4 +542,152 @@ export interface SearchDetailResponse {
   hit_ids: Array<string | null>; // null when object_id_field isn't a _source field
   judgments: Array<JudgmentInfo | null>; // per hit, same order as hit_ids
   events: UbiEvent[];
+}
+
+// ---- LTR explanation of a rescored search ----
+
+/** The sltr rescore a stored UBI query used: model, its params and the rescore entry itself. */
+export interface LtrRescore {
+  model: string;
+  params: Record<string, unknown>;
+  rescore: Record<string, unknown>;
+}
+
+/**
+ * Finds the rescore by an LTR model in the request UBI stored (rescore is an object or a list).
+ * shortcut: only an sltr directly under rescore_query, not one nested in a bool; extend when needed.
+ */
+export function ltrRescoreOf(query: string): LtrRescore | null {
+  let source: { rescore?: unknown };
+  try {
+    source = JSON.parse(query);
+  } catch {
+    return null;
+  }
+  for (const r of [source?.rescore ?? []].flat() as Array<Record<string, any>>) {
+    const sltr = r?.query?.rescore_query?.sltr;
+    if (sltr && typeof sltr.model === 'string') {
+      return { model: sltr.model, params: sltr.params ?? {}, rescore: r };
+    }
+  }
+  return null;
+}
+
+export interface LtrFeature {
+  name: string;
+  value: number | null; // null: the feature's query didn't match this document
+  contribution: number | null; // share of the model score; null when the model can't be split
+}
+
+export interface LtrHit {
+  rank: number;
+  id: string;
+  text: string; // the document's text fields from the documents index, '' when missing
+  score: number | null; // the model's score now; null when the document is gone
+  features: LtrFeature[];
+}
+
+export interface LtrExplanation {
+  model: string;
+  type: string;
+  feature_set: string;
+  params: Record<string, unknown>;
+  split: boolean; // contributions computed: a linear model, or XGBoost raw JSON via TreeSHAP
+  method: 'linear' | 'shap' | null; // how; null when not split
+  base: number; // the score before any feature: 0 for linear, the expected output for SHAP
+  unsplit_reason: string | null; // why not split, e.g. 'objective binary:logistic'
+  mixed: boolean; // the search added the first-stage score to the model's: not explained here
+  hits: LtrHit[];
+}
+
+export interface LtrExplanationResponse {
+  ltr: LtrExplanation | null; // null when the search wasn't rescored by an LTR model
+  // the model that reranked the search, when ltr is null only for want of a documents index
+  needs_docs_index?: string;
+}
+
+/**
+ * Splits a linear model's score: each feature adds weight × value, a feature that didn't match
+ * adds 0. Throws when the parts don't add up to the score OpenSearch gave, so a wrong split
+ * never shows.
+ */
+export function linearContributions(
+  weights: Record<string, number>,
+  logged: Array<{ name: string; value: number | null }>,
+  score: number,
+  tolerance = 1e-4
+): LtrFeature[] {
+  const out = logged.map(({ name, value }) => ({
+    name,
+    value,
+    contribution: (weights[name] ?? 0) * (value ?? 0),
+  }));
+  const sum = out.reduce((a, f) => a + f.contribution, 0);
+  if (Math.abs(sum - score) > tolerance * Math.max(1, Math.abs(score))) {
+    throw new Error(`feature contributions add up to ${sum}, the model scored ${score}`);
+  }
+  return out;
+}
+
+/** How a model's scores split by feature, or why they can't. */
+export type LtrSplitter =
+  | {
+      method: 'linear' | 'shap';
+      base: number;
+      split: (logged: Array<{ name: string; value: number | null }>, score: number) => LtrFeature[];
+    }
+  | { method: null; reason: string };
+
+const closeTo = (a: number, b: number, tolerance: number) =>
+  Math.abs(a - b) <= tolerance * Math.max(1, Math.abs(b));
+
+/**
+ * The splitter for a model from the LTR feature store. featureNames: the feature set's, in
+ * order, for models that don't name their features. Every split is checked against the score
+ * OpenSearch gave, so a model read differently from how OpenSearch reads it shows no split.
+ */
+export function ltrSplitter(
+  type: string,
+  definition: unknown,
+  normalizers: Record<string, unknown> | undefined,
+  featureNames: string[],
+  tolerance = 1e-4
+): LtrSplitter {
+  if (Object.keys(normalizers ?? {}).length) return { method: null, reason: 'feature normalizers' };
+  if (type === 'model/linear') {
+    const weights = definition as Record<string, number>;
+    return {
+      method: 'linear',
+      base: 0,
+      split: (logged, score) => linearContributions(weights, logged, score, tolerance),
+    };
+  }
+  if (type === 'model/xgboost+json+raw') {
+    const raw = JSON.parse(definition as string) as RawXgboost;
+    const why = xgboostUnsupported(raw);
+    if (why) return { method: null, reason: why };
+    const names = raw.learner.feature_names?.length ? raw.learner.feature_names : featureNames;
+    const base = xgboostShap(
+      raw,
+      names.map(() => NaN)
+    ).base;
+    return {
+      method: 'shap',
+      base,
+      split: (logged, score) => {
+        const value = new Map(logged.map((f) => [f.name, f.value]));
+        // a feature that didn't match is missing to XGBoost, as in training
+        const x = names.map((n) => value.get(n) ?? NaN);
+        const { contributions, output } = xgboostShap(raw, x);
+        if (!closeTo(output, score, tolerance)) {
+          throw new Error(`the model reads ${output} here, OpenSearch scored ${score}`);
+        }
+        return logged.map((f) => {
+          const i = names.indexOf(f.name);
+          return { ...f, contribution: i < 0 ? 0 : contributions[i] };
+        });
+      },
+    };
+  }
+  return { method: null, reason: type };
 }

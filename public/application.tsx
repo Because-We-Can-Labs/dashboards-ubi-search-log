@@ -60,6 +60,7 @@ import {
 } from '../common';
 import { httpErrorMessage } from './http_error';
 import { JudgeModal } from './judge_modal';
+import { LtrNote, ltrColumns, useLtr } from './ltr_explanation';
 
 /** OUI has no robot icon: a small one for the judge button. */
 const RobotIcon = (props: SVGProps<SVGSVGElement>) => (
@@ -243,6 +244,7 @@ function SearchFlyout({
 }) {
   const [data, setData] = useState<SearchDetailResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const ltr = useLtr(http, queryId);
 
   useEffect(() => {
     setData(null);
@@ -265,11 +267,13 @@ function SearchFlyout({
         id: id ?? '—',
         judgment: data.judgments[i] ?? null,
         name:
-          evs.find((e) => e.event_attributes?.object?.name)?.event_attributes?.object?.name ?? '',
+          evs.find((e) => e.event_attributes?.object?.name)?.event_attributes?.object?.name ??
+          ltr.ltr?.hits[i]?.text ??
+          '',
         actions,
       };
     });
-  }, [data]);
+  }, [data, ltr.ltr]);
 
   const s = data?.search;
   return (
@@ -339,6 +343,8 @@ function SearchFlyout({
             <EuiTitle size="s">
               <h3>Results</h3>
             </EuiTitle>
+            <EuiSpacer size="s" />
+            <LtrNote {...ltr} />
             {results.length ? (
               <EuiBasicTable
                 tableCaption="Results in the order shown, with their relevance and events"
@@ -372,6 +378,7 @@ function SearchFlyout({
                       </>
                     ),
                   },
+                  ...(ltr.ltr ? ltrColumns<(typeof results)[number]>(ltr.ltr) : []),
                 ]}
               />
             ) : (
