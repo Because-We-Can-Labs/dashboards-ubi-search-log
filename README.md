@@ -19,10 +19,11 @@ from the release URL:
 
 ```sh
 bin/opensearch-dashboards-plugin install \
-  https://github.com/frutik/dashboards-ubi-search-log/releases/download/<tag>/ubiSearchLog-<dashboards-version>.zip
+  https://github.com/It-Depends-Lab/dashboards-ubi-search-log/releases/download/v<version>/ubiSearchLog-<version>-osd-<dashboards-version>.zip
 ```
 
-or download it and use `file:///path/to/ubiSearchLog-<dashboards-version>.zip`.
+or download it and use `file:///path/to/ubiSearchLog-<version>-osd-<dashboards-version>.zip`. The file name is only a label:
+the installer reads the versions from the manifest inside the zip.
 
 A plugin only loads on the exact Dashboards version it was built for.
 
@@ -33,7 +34,7 @@ The plugin builds inside an OpenSearch Dashboards source checkout of the target 
 ```sh
 git clone --depth 1 --branch 3.10.0 https://github.com/opensearch-project/OpenSearch-Dashboards ~/work/osd/OpenSearch-Dashboards-3.10.0
 cd ~/work/osd/OpenSearch-Dashboards-3.10.0 && nvm install && yarn osd bootstrap
-./build.sh        # tests, type-check, lint (0 warnings), build/ubiSearchLog-3.10.0.zip
+./build.sh        # tests, type-check, lint (0 warnings), build/ubiSearchLog-<version>-osd-3.10.0.zip
 ```
 
 `OSD_VERSION` and `OSD_DIR` override the version and checkout path.

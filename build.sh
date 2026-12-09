@@ -2,7 +2,7 @@
 # Copyright dashboards-ubi-search-log contributors
 # SPDX-License-Identifier: Apache-2.0
 #
-# Build ubi_search_log into an installable zip for OpenSearch Dashboards $OSD_VERSION.
+# Build ubi_search_log into build/ubiSearchLog-<plugin version>-osd-$OSD_VERSION.zip.
 # The plugin only builds inside an OSD source checkout of that exact version: this
 # copies the source there, runs the tests, type-checks and builds.
 set -euo pipefail
@@ -31,6 +31,10 @@ node node_modules/.bin/tsc -p "plugins/ubi_search_log/tsconfig.json" --noEmit
 (cd "$DEST" && node ../../node_modules/.bin/eslint --max-warnings 0 .)
 cd "$DEST"
 node ../../scripts/plugin_helpers build --opensearch-dashboards-version "$OSD_VERSION"
+# name the zip after both versions: plugin_helpers only puts the Dashboards one in it
+VERSION=$(node -p 'require("./opensearch_dashboards.json").version')
+ZIP="$HERE/build/ubiSearchLog-$VERSION-osd-$OSD_VERSION.zip"
 mkdir -p "$HERE/build"
-cp build/ubiSearchLog-"$OSD_VERSION".zip "$HERE/build/"
-echo "built $HERE/build/ubiSearchLog-$OSD_VERSION.zip"
+rm -f "$HERE/build/ubiSearchLog-"*"$OSD_VERSION.zip"   # one zip per Dashboards version, so a glob finds it
+cp build/ubiSearchLog-"$OSD_VERSION".zip "$ZIP"
+echo "built $ZIP"

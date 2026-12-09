@@ -23,18 +23,18 @@ jobs:
       OSD_DIR: ${{ github.workspace }}/OpenSearch-Dashboards
     steps:
       - name: Check out OpenSearch Dashboards ${{ matrix.osd_version }}
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           repository: opensearch-project/OpenSearch-Dashboards
           ref: ${{ matrix.osd_version }}
           path: OpenSearch-Dashboards
 
       - name: Check out the plugin
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           path: plugin
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version-file: OpenSearch-Dashboards/.nvmrc
 
@@ -56,14 +56,14 @@ jobs:
       - name: Test, type-check and build
         run: plugin/build.sh
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
-          name: ubiSearchLog-${{ matrix.osd_version }}
-          path: plugin/build/ubiSearchLog-${{ matrix.osd_version }}.zip
+          name: ubiSearchLog-osd-${{ matrix.osd_version }}
+          path: plugin/build/ubiSearchLog-*-osd-${{ matrix.osd_version }}.zip
 
       - name: Attach to the release
         if: github.ref_type == 'tag'
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           prerelease: ${{ contains(github.ref_name, '-') }}
-          files: plugin/build/ubiSearchLog-${{ matrix.osd_version }}.zip
+          files: plugin/build/ubiSearchLog-*-osd-${{ matrix.osd_version }}.zip
