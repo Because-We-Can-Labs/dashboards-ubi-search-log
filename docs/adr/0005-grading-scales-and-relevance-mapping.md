@@ -5,7 +5,7 @@ Status: Accepted
 
 ## Context
 
-Click judgments are 0–3. Teams grade with different scales, and prompts work better when the
+nDCG reads relevance as 0–3. Teams grade with different scales, and prompts work better when the
 labels match the shop's own guidelines.
 
 ## Decision

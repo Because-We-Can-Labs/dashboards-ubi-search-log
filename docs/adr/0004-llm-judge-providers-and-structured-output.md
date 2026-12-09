@@ -5,7 +5,7 @@ Status: Accepted
 
 ## Context
 
-Click judgments cover only results users saw often enough. The rest need another grader. Teams
+Your own judgments rarely cover every result a search shows. The rest need another grader. Teams
 use different model vendors, and some run models locally.
 
 ## Decision

@@ -5,7 +5,7 @@ An OpenSearch Dashboards plugin for search relevance work on top of
 It does three things:
 
 1. **[Search log](#1-search-log)**: every search your users ran, what they saw and what they did with it.
-2. **[Judgments and metrics](#2-judgments-and-metrics)**: grade results with click data or an LLM judge, and score each search with nDCG.
+2. **[Judgments and metrics](#2-judgments-and-metrics)**: grade results yourself or with an LLM judge, and score each search with nDCG.
 3. **[LTR effect with explanations](#3-ltr-effect-with-explanations)**: for searches reranked by a Learning to Rank model, see each result's model score and which features moved it.
 
 ## 1. Search log
@@ -23,8 +23,7 @@ Each search gets nDCG@k (k defaults to 10, set in Settings → General) against 
 `ubi_judgments` (`user_query`, `object_id`, `relevance` 0–3). Without that index the nDCG
 columns stay blank. Judgments come from two sources:
 
-- **Clicks.** Derived from UBI events by an offline script (`compute_judgments.py` in the demo
-  setup, not in this repo), which replaces only click judgments.
+- **Your own.** Any judgments you write to `ubi_judgments`, for example from human raters.
 - **LLM judge.** "Judge unjudged results" (on when the judge is enabled in Settings → LLM-as-judge)
   grades the (query, result) pairs that have no judgment yet, for the searches matching the
   list's filters: "Judge 10", or "Judge all" in batches of 10 with Cancel. The judge reads each
@@ -37,8 +36,8 @@ choice question per result; grades below the confidence threshold stay unjudged)
 that is not exactly one valid grade per result is discarded.
 
 LLM judgments go to `ubi_judgments` with `source: llm`, the grade on its own scale, the scale,
-the model and the reason. nDCG maps every scale onto 0–3, and a click judgment for the same
-result wins.
+the model and the reason. nDCG maps every scale onto 0–3, and your own judgment for the same
+result wins over the LLM's.
 
 ## 3. LTR effect with explanations
 

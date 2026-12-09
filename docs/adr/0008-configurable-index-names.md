@@ -21,6 +21,6 @@ Settings → Indices holds:
 
 ## Consequences
 
-- `compute_judgments.py` still writes `ubi_judgments` by name; renaming the judgments index in
-  the plugin separates the two.
+- Whatever writes your own judgments must use the same index name; renaming the judgments index
+  in the plugin alone separates the two.
 - A missing index shows OpenSearch's "no such index" error on the page.

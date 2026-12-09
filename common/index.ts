@@ -128,7 +128,7 @@ export const docsFields = (s: Indices) =>
 /** What one judgment says about a result; relevance null = judged, but not confidently. */
 export interface JudgmentInfo {
   relevance: number | null; // 0-3, the scale nDCG uses
-  source: 'click' | 'llm';
+  source: 'manual' | 'llm';
   grade?: number | null; // llm: on its own scale
   scale?: JudgeScale;
   model?: string;
@@ -139,7 +139,7 @@ export interface JudgmentInfo {
 export const maxGrade = (scale: JudgeScale) => JUDGE_SCALES[scale].grades[0].value;
 
 /**
- * A grade as 0-3, the range of the click judgments, so nDCG can use both: binary 1 -> 3,
+ * A grade as 0-3, the scale nDCG reads, so it can use manual and LLM grades alike: binary 1 -> 3,
  * WANDS 1 -> 2 (1.5 rounded), ESCI unchanged.
  */
 export const toRelevance = (grade: number, scale: JudgeScale) =>
@@ -309,7 +309,7 @@ export function validateGeneralSettings(s: GeneralSettings): string[] {
 export interface Indices {
   queries: string;
   events: string;
-  judgments: string; // written by compute_judgments.py and the LLM judge
+  judgments: string; // written by you and by the LLM judge
   // the product catalog the LLM judge reads each result's text from: the index, the field
   // holding UBI's object id (_id for the document id) and the fields it is shown
   docs_index: string;

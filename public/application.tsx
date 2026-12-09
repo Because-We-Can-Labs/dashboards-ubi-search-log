@@ -157,12 +157,12 @@ const head = (label: string, help: string) => (
   </EuiToolTip>
 );
 
-/** Click grades 0-3 from clicks against the clicks its ranks predict (COEC), see compute_judgments.py. */
+/** The 0-3 relevance scale nDCG reads. */
 const GRADES: Array<{ color: HealthColor; meaning: string }> = [
-  { color: 'danger', meaning: 'never clicked where it was shown' },
-  { color: 'warning', meaning: 'clicked less often than its ranks predict' },
-  { color: 'primary', meaning: 'clicked about as often as its ranks predict' },
-  { color: 'success', meaning: 'clicked clearly more often than its ranks predict' },
+  { color: 'danger', meaning: 'irrelevant' },
+  { color: 'warning', meaning: 'marginally relevant' },
+  { color: 'primary', meaning: 'relevant' },
+  { color: 'success', meaning: 'highly relevant' },
 ];
 
 /** What the judge said about a grade, for its tooltip. */
@@ -360,7 +360,7 @@ function SearchFlyout({
                     field: 'judgment',
                     name: head(
                       'Relevance',
-                      'Click-based judgment for this query and result, 0-3. Hover a value for its meaning.'
+                      "Judgment for this query and result, 0-3, yours or the LLM judge's. Hover a value for its meaning."
                     ),
                     width: '100px',
                     render: (j: JudgmentInfo | null) => <Grade j={j} />,
@@ -578,10 +578,7 @@ function App({ http, notifications }: { http: HttpStart; notifications: Notifica
     },
     {
       field: 'judged',
-      name: head(
-        'Judged',
-        'Results that have a click-based judgment. nDCG treats the rest as irrelevant.'
-      ),
+      name: head('Judged', 'Results that have a judgment. nDCG treats the rest as irrelevant.'),
       width: '80px',
       render: (n: number, r: SearchRow) => (r.results ? `${n}/${r.results}` : '—'),
     },

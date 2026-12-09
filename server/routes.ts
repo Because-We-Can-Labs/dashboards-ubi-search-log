@@ -88,10 +88,10 @@ interface EventAggs {
     };
   };
 }
-interface Judgment extends JudgmentInfo {
+interface Judgment extends Omit<JudgmentInfo, 'source'> {
   user_query: string;
   object_id: string;
-  source: 'click' | 'llm'; // click docs from before source existed have none: read as click
+  source?: string; // anything but 'llm' (none, or 'click' in older docs) reads as manual
 }
 
 /** The HTTP status of an OpenSearch client error, 500 for anything else. */
@@ -116,7 +116,7 @@ type Judgments = Map<string, Map<string, JudgmentInfo>>;
 
 /**
  * user_query -> object_id -> judgment; empty when the index doesn't exist yet.
- * A click judgment wins over an LLM one for the same result: it is measured, not guessed.
+ * A manual judgment wins over an LLM one for the same result: a person decided it.
  */
 async function loadJudgments(
   client: OpenSearchClient,
@@ -138,9 +138,9 @@ async function loadJudgments(
       throw new Error('more than 10000 judgments for these searches: narrow the filters');
     for (const { _source: j } of hits.hits) {
       const forQuery = out.get(j.user_query) ?? new Map<string, JudgmentInfo>();
-      const { user_query: _q, object_id: _o, ...info } = j;
-      info.source = j.source ?? 'click';
-      if (forQuery.get(j.object_id)?.source !== 'click') forQuery.set(j.object_id, info);
+      const { user_query: _q, object_id: _o, source, ...rest } = j;
+      const info: JudgmentInfo = { ...rest, source: source === 'llm' ? 'llm' : 'manual' };
+      if (forQuery.get(j.object_id)?.source !== 'manual') forQuery.set(j.object_id, info);
       out.set(j.user_query, forQuery);
     }
   } catch (e) {
@@ -820,7 +820,7 @@ const JUDGMENT_FIELDS = {
   judged_at: { type: 'date' },
 };
 
-/** Creates ubi_judgments, or adds the LLM fields to the one compute_judgments.py made. */
+/** Creates ubi_judgments, or adds the LLM fields to an existing one. */
 async function ensureJudgmentsIndex(os: OpenSearchClient, index: string) {
   const { body: exists }: { body: boolean } = await os.indices.exists({ index });
   if (exists) await os.indices.putMapping({ index, body: { properties: JUDGMENT_FIELDS } });

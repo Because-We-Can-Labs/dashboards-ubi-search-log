@@ -121,7 +121,7 @@ export function JudgeModal({
               </p>
             )}
             <p>
-              The judge is called once per query and every call is billed by its provider. A click
+              The judge is called once per query and every call is billed by its provider. Your own
               judgment, where there is one, still wins over the judge&apos;s grade.
             </p>
           </EuiText>

@@ -86,7 +86,7 @@ const INDEX_FIELDS: Array<{ key: keyof Indices; label: string; help: string }> =
   {
     key: 'judgments',
     label: 'Judgments index',
-    help: 'Relevance judgments: written by compute_judgments.py and the LLM judge. One index name.',
+    help: 'Relevance judgments: written by you and by the LLM judge. One index name.',
   },
   {
     key: 'docs_index',
