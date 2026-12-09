@@ -1,6 +1,6 @@
 {
   "id": "ubiSearchLog",
-  "version": "1.0.0",
+  "version": "1.1.1",
   "opensearchDashboardsVersion": "opensearchDashboards",
   "server": true,
   "ui": true,
