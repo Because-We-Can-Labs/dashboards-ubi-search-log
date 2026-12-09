@@ -1,16 +1,62 @@
 # UBI Search Log
 
-An OpenSearch Dashboards plugin that lists searches recorded by
-[User Behavior Insights](https://github.com/opensearch-project/user-behavior-insights)
-(`ubi_queries`, `ubi_events`), one row per search, with click metrics:
+An OpenSearch Dashboards plugin for search relevance work on top of
+[User Behavior Insights](https://github.com/opensearch-project/user-behavior-insights) (UBI).
+It does three things:
 
-- results, clicks, top and lowest click rank, RR, MRR for the page
-- nDCG@k against click-based judgments in the `ubi_judgments` index; k (default 10) is set in Settings → General
-- a detail panel per search: results in the order shown, their relevance, clicks,
-  carts and purchases, all events, and the query sent to OpenSearch
+1. **[Search log](#1-search-log)**: every search your users ran, what they saw and what they did with it.
+2. **[Judgments and metrics](#2-judgments-and-metrics)**: grade results with click data or an LLM judge, and score each search with nDCG.
+3. **[LTR effect with explanations](#3-ltr-effect-with-explanations)**: for searches reranked by a Learning to Rank model, see each result's model score and which features moved it.
 
-nDCG needs `ubi_judgments` (`user_query`, `object_id`, `relevance` 0-3). Without that
-index the nDCG columns stay blank.
+## 1. Search log
+
+One row per search from `ubi_queries`, joined with its `ubi_events`:
+
+- results, clicks, top and lowest click rank, reciprocal rank, and MRR for the page
+- filters by time range, query prefix and query segment (head / torso / tail, by share of traffic)
+- a detail panel per search: the results in the order shown, their relevance, clicks, carts
+  and purchases, every event, and the query sent to OpenSearch
+
+## 2. Judgments and metrics
+
+Each search gets nDCG@k (k defaults to 10, set in Settings → General) against the judgments in
+`ubi_judgments` (`user_query`, `object_id`, `relevance` 0–3). Without that index the nDCG
+columns stay blank. Judgments come from two sources:
+
+- **Clicks.** Derived from UBI events by an offline script (`compute_judgments.py` in the demo
+  setup, not in this repo), which replaces only click judgments.
+- **LLM judge.** "Judge unjudged results" (on when the judge is enabled in Settings → LLM-as-judge)
+  grades the (query, result) pairs that have no judgment yet, for the searches matching the
+  list's filters: "Judge 10", or "Judge all" in batches of 10 with Cancel. The judge reads each
+  result's text from the documents index set in Settings → Indices; results not found there are
+  skipped and counted.
+
+Judge providers: Anthropic (official SDK, structured output), OpenAI or a compatible API such as
+Ollama (`/chat/completions` with a strict JSON schema), and TypeSafe Jev (`/v1/systemone`, one
+choice question per result; grades below the confidence threshold stay unjudged). An answer
+that is not exactly one valid grade per result is discarded.
+
+LLM judgments go to `ubi_judgments` with `source: llm`, the grade on its own scale, the scale,
+the model and the reason. nDCG maps every scale onto 0–3, and a click judgment for the same
+result wins.
+
+## 3. LTR effect with explanations
+
+Needs the [opensearch-ltr](https://github.com/opensearch-project/opensearch-learning-to-rank-base)
+plugin; without it this part stays hidden. Settings → LTR lists the stored models with their
+feature sets.
+
+When a search was reranked by an LTR model (an `sltr` rescore in the stored query), its detail
+panel names the model and adds a **Model score** column and one column per feature:
+
+- **Linear models**: each feature's weight × value, so the columns add up to the score.
+- **XGBoost** (`model/xgboost+json+raw`): SHAP values by TreeSHAP; the score is the model's
+  average plus every feature's contribution.
+- **Other models**: each feature's value, since the score can't be split.
+
+Each contribution is drawn as a bar sized against the result's largest one, red when it pushed
+the result down. The scores are recomputed now from the stored request against the documents
+index set in Settings → Indices, so they can differ from the original ones if the documents changed.
 
 ## Install
 
@@ -26,6 +72,24 @@ or download it and use `file:///path/to/ubiSearchLog-<version>-osd-<dashboards-v
 the installer reads the versions from the manifest inside the zip.
 
 A plugin only loads on the exact Dashboards version it was built for.
+
+## Settings and API keys
+
+Settings live in the `ubi_search_log_settings` index: one document each for `general`,
+`indices`, `segments`, `judge` and `api_keys`.
+
+- Indices: the UBI queries, events and judgments indices (defaults `ubi_queries`, `ubi_events`,
+  `ubi_judgments`; queries and events may be patterns), and the documents index the judge reads
+  result text from, with its id field and text fields.
+- Query segments: head / torso / tail. Queries are ranked by how often they were
+  searched; head covers the first 33% of all searches, torso the next 34%, tail the rest, and queries
+  searched equally often share a segment. The tab previews the split for the list's time range.
+
+A judge API key is entered in Settings → LLM-as-judge and stored per provider
+(`PUT`/`DELETE /api/ubi_search_log/api_keys/{provider}`). It is write-only: no response ever
+contains it, only whether one is stored. It is **not encrypted**, so restrict read access to that
+index. A provider without a stored key falls back to the `UBI_JUDGE_API_KEY` environment variable
+of Dashboards.
 
 ## Build
 
@@ -50,39 +114,6 @@ Dashboards version, add it to the workflow's `osd_version` matrix.
 
 `/api/ubi_search_log/searches`, `/api/ubi_search_log/searches/{id}` and `/api/ubi_search_log/settings`;
 request and response fields are snake_case, as OpenSearch Dashboards conventions ask.
-
-## LLM judge
-
-"Judge unjudged results" (enabled when the judge is on in Settings → LLM-as-judge) grades the
-(query, result) pairs of the searches matching the list's filters that have no judgment yet:
-"Judge 10", or "Judge all" in batches of 10 with Cancel. The judge reads each result's text from
-the documents index set in Settings → Indices; results not found there are skipped and counted.
-
-Providers: Anthropic (official SDK, structured output), OpenAI or a compatible API such as
-Ollama (`/chat/completions` with a strict JSON schema), and TypeSafe Jev (`/v1/systemone`, one
-choice question per result; grades below the confidence threshold stay unjudged). An answer
-that is not exactly one valid grade per result is discarded.
-
-Judgments go to `ubi_judgments` with `source: llm`, the grade on its own scale, the scale, the
-model and the reason. nDCG maps every scale onto 0–3, and a click judgment for the same result
-wins. `compute_judgments.py` replaces only the click judgments.
-
-## Settings and API keys
-
-Settings live in the `ubi_search_log_settings` index: one document each for `general`,
-`indices`, `segments`, `judge` and `api_keys`.
-
-- Indices: the UBI queries, events and judgments indices (defaults `ubi_queries`, `ubi_events`,
-  `ubi_judgments`; queries and events may be patterns), and the documents index the judge reads
-  result text from, with its id field and text fields.
-- Query segments: head / torso / tail. Queries are ranked by how often they were
-  searched; head covers the first 33% of all searches, torso the next 34%, tail the rest, and queries
-  searched equally often share a segment. The tab previews the split for the list's time range.
- A judge API key is entered in Settings → LLM-as-judge and stored per provider
-(`PUT`/`DELETE /api/ubi_search_log/api_keys/{provider}`). It is write-only: no response ever
-contains it, only whether one is stored. It is **not encrypted**, so restrict read access to that
-index. A provider without a stored key falls back to the `UBI_JUDGE_API_KEY` environment variable
-of Dashboards.
 
 ## Decisions
 
