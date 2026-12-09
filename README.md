@@ -14,11 +14,15 @@ index the nDCG columns stay blank.
 
 ## Install
 
-Download the zip for your Dashboards version from the releases page, then:
+Every release on the releases page carries one zip per Dashboards version. Install it straight
+from the release URL:
 
 ```sh
-bin/opensearch-dashboards-plugin install file:///path/to/ubiSearchLog-<version>.zip
+bin/opensearch-dashboards-plugin install \
+  https://github.com/frutik/dashboards-ubi-search-log/releases/download/<tag>/ubiSearchLog-<dashboards-version>.zip
 ```
+
+or download it and use `file:///path/to/ubiSearchLog-<dashboards-version>.zip`.
 
 A plugin only loads on the exact Dashboards version it was built for.
 
@@ -37,7 +41,8 @@ cd ~/work/osd/OpenSearch-Dashboards-3.10.0 && nvm install && yarn osd bootstrap
 ## CI
 
 `.github/workflows/build.yml` builds on every push and pull request and uploads the zip as an
-artifact. A `v*` tag also attaches the zip to that GitHub release. To support another
+artifact. Pushing a semver tag (`v1.2.3` or `1.2.3`) stamps that version into the plugin, creates the
+GitHub release and attaches the zips; a tag with a `-` suffix (`v1.3.0-rc.1`) becomes a prerelease. To support another
 Dashboards version, add it to the workflow's `osd_version` matrix.
 
 ## API
