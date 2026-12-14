@@ -291,5 +291,9 @@ describe('sourceValue', () => {
     expect(sourceValue({ product: { names: ['a', 'b'] } }, 'product.names')).toEqual(['a', 'b']);
     expect(sourceValue({ product: 'x' }, 'product.title')).toBeUndefined();
     expect(sourceValue({}, 'missing')).toBeUndefined();
+    expect(sourceValue({ product: { id: 'p1' } }, 'product.toString')).toBeUndefined();
+    expect(sourceValue({ product: { id: 'p1' } }, 'constructor')).toBeUndefined();
+    expect(sourceValue({ product: { id: 'p1' } }, 'toString.name')).toBeUndefined();
+    expect(sourceValue({ product: { toString: 'own' } }, 'product.toString')).toBe('own');
   });
 });
