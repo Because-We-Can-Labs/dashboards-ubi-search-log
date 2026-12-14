@@ -3,11 +3,6 @@
   "version": "1.1.1",
   "license": "Apache-2.0",
   "private": true,
-  "scripts": {
-    "build": "yarn plugin-helpers build",
-    "plugin-helpers": "../../scripts/use_node ../../scripts/plugin_helpers",
-    "osd": "../../scripts/use_node ../../scripts/osd"
-  },
   "dependencies": {
     "@anthropic-ai/sdk": "1.20.0"
   }
