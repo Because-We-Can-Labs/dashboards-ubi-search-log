@@ -123,6 +123,23 @@ export const docsFields = (s: Indices) =>
     .map((f) => f.trim())
     .filter(Boolean);
 
+/** A field's value in `_source`, for a literal key or a dotted path into nested objects. */
+export function sourceValue(source: unknown, field: string): unknown {
+  if (source == null || typeof source !== 'object') return undefined;
+  const obj = source as Record<string, unknown>;
+  // own properties only: an inherited toString or constructor is not a document field
+  if (Object.hasOwn(obj, field)) return obj[field];
+  const dot = field.indexOf('.');
+  // try every split point: a key may itself contain dots ({"a.b": {"c": 1}})
+  for (let i = dot; i !== -1; i = field.indexOf('.', i + 1)) {
+    const head = field.slice(0, i);
+    if (!Object.hasOwn(obj, head)) continue;
+    const v = sourceValue(obj[head], field.slice(i + 1));
+    if (v !== undefined) return v;
+  }
+  return undefined;
+}
+
 // ---- running the judge ----
 
 /** What one judgment says about a result; relevance null = judged, but not confidently. */
