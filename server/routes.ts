@@ -15,6 +15,7 @@ import {
   DEFAULT_JUDGE_SETTINGS,
   DEFAULT_SEGMENT_SETTINGS,
   docsFields,
+  sourceValue,
   FrequencyCount,
   FrequencyResponse,
   GeneralSettings,
@@ -794,10 +795,11 @@ async function documentTexts(os: OpenSearchClient, s: Indices, ids: string[]) {
       },
     });
     for (const h of res.body.hits.hits) {
-      const id = byId ? h._id : String(h._source[s.docs_id_field]);
+      const id = byId ? h._id : String(sourceValue(h._source, s.docs_id_field));
       const parts = fields
-        .filter((f) => h._source[f] != null && h._source[f] !== '')
-        .map((f) => `${f}: ${[h._source[f]].flat().join(', ')}`);
+        .map((f) => [f, sourceValue(h._source, f)] as const)
+        .filter(([, v]) => v != null && v !== '')
+        .map(([f, v]) => `${f}: ${[v].flat().join(', ')}`);
       if (parts.length) out.set(id, parts.join(' · '));
     }
   } catch (e) {
@@ -968,7 +970,10 @@ async function explainLtr(
 
   const texts = await documentTexts(os, ix, ids);
   const scored = new Map(
-    res.body.hits.hits.map((h) => [byId ? h._id : String(h._source[ix.docs_id_field]), h])
+    res.body.hits.hits.map((h) => [
+      byId ? h._id : String(sourceValue(h._source, ix.docs_id_field)),
+      h,
+    ])
   );
   const hits = (doc.query_response_hit_ids ?? []).map((id, i) => {
     const h = id == null ? undefined : scored.get(id);

@@ -18,6 +18,7 @@ import {
   readGrades,
   readJevAnswers,
   scaleText,
+  sourceValue,
   segmentSummaries,
   segmentThresholds,
   toRelevance,
@@ -278,5 +279,17 @@ describe('LTR explanation', () => {
 
   it('refuses a split that does not add up to the score', () => {
     expect(() => linearContributions({ a: 2 }, [{ name: 'a', value: 1 }], 5)).toThrow(/add up/);
+  });
+});
+
+describe('sourceValue', () => {
+  it('reads literal keys, nested paths and dotted keys', () => {
+    expect(sourceValue({ title: 'x' }, 'title')).toBe('x');
+    expect(sourceValue({ product: { title: 'x' } }, 'product.title')).toBe('x');
+    expect(sourceValue({ 'product.title': 'x' }, 'product.title')).toBe('x');
+    expect(sourceValue({ 'a.b': { c: 1 } }, 'a.b.c')).toBe(1);
+    expect(sourceValue({ product: { names: ['a', 'b'] } }, 'product.names')).toEqual(['a', 'b']);
+    expect(sourceValue({ product: 'x' }, 'product.title')).toBeUndefined();
+    expect(sourceValue({}, 'missing')).toBeUndefined();
   });
 });
