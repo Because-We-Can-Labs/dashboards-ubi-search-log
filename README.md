@@ -8,6 +8,8 @@ It does three things:
 2. **[Judgments and metrics](#2-judgments-and-metrics)**: grade results yourself or with an LLM judge, and score each search with nDCG.
 3. **[LTR effect with explanations](#3-ltr-effect-with-explanations)**: for searches reranked by a Learning to Rank model, see each result's model score and which features moved it.
 
+[▶ Demo video (1:23)](docs/images/demo.mp4)
+
 ## 1. Search log
 
 One row per search from `ubi_queries`, joined with its `ubi_events`:
@@ -16,6 +18,8 @@ One row per search from `ubi_queries`, joined with its `ubi_events`:
 - filters by time range, query prefix and query segment (head / torso / tail, by share of traffic)
 - a detail panel per search: the results in the order shown, their relevance, clicks, carts
   and purchases, every event, and the query sent to OpenSearch
+
+![Search log](docs/images/search-log.png)
 
 ## 2. Judgments and metrics
 
@@ -56,6 +60,10 @@ panel names the model and adds a **Model score** column and one column per featu
 Each contribution is drawn as a bar sized against the result's largest one, red when it pushed
 the result down. The scores are recomputed now from the stored request against the documents
 index set in Settings → Indices, so they can differ from the original ones if the documents changed.
+
+![Detail panel of a search reranked by an XGBoost model, with SHAP values per feature](docs/images/ltr-explanation.png)
+
+![Settings → LTR: stored models and their feature sets](docs/images/ltr-settings.png)
 
 ## Install
 
