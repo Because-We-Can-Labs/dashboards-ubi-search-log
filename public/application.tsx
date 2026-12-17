@@ -1,5 +1,5 @@
 /*
- * Copyright dashboards-ubi-search-log contributors
+ * Copyright dashboards-ubi-visualiser contributors
  * SPDX-License-Identifier: Apache-2.0
  */
 
@@ -269,10 +269,10 @@ function SearchFlyout({
 
   const s = data?.search;
   return (
-    <EuiFlyout onClose={onClose} size="l" ownFocus aria-labelledby="ubiSearchLogFlyoutTitle">
+    <EuiFlyout onClose={onClose} size="l" ownFocus aria-labelledby="ubiVisualiserFlyoutTitle">
       <EuiFlyoutHeader hasBorder>
         <EuiTitle size="m">
-          <h2 id="ubiSearchLogFlyoutTitle">“{s?.user_query ?? '…'}”</h2>
+          <h2 id="ubiVisualiserFlyoutTitle">“{s?.user_query ?? '…'}”</h2>
         </EuiTitle>
         <EuiText size="s" color="subdued">
           {queryId}

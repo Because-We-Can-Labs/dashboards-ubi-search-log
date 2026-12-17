@@ -1,12 +1,12 @@
 /*
- * Copyright dashboards-ubi-search-log contributors
+ * Copyright dashboards-ubi-visualiser contributors
  * SPDX-License-Identifier: Apache-2.0
  */
 
 import { AppMountParameters, CoreSetup, Plugin } from '../../../src/core/public';
 import { PLUGIN_ID, PLUGIN_NAME } from '../common';
 
-class UbiSearchLogPlugin implements Plugin {
+class UbiVisualiserPlugin implements Plugin {
   public setup(core: CoreSetup) {
     core.application.register({
       id: PLUGIN_ID,
@@ -27,5 +27,5 @@ class UbiSearchLogPlugin implements Plugin {
 }
 
 export function plugin() {
-  return new UbiSearchLogPlugin();
+  return new UbiVisualiserPlugin();
 }

@@ -1,5 +1,5 @@
 /*
- * Copyright dashboards-ubi-search-log contributors
+ * Copyright dashboards-ubi-visualiser contributors
  * SPDX-License-Identifier: Apache-2.0
  */
 
@@ -99,10 +99,10 @@ export function JudgeModal({
     <EuiModal
       onClose={() => !running && onClose(Boolean(totals?.judged || totals?.uncertain))}
       style={{ width: items.length ? 960 : 560 }}
-      aria-labelledby="ubiSearchLogJudgeTitle"
+      aria-labelledby="ubiVisualiserJudgeTitle"
     >
       <EuiModalHeader>
-        <EuiModalHeaderTitle id="ubiSearchLogJudgeTitle">
+        <EuiModalHeaderTitle id="ubiVisualiserJudgeTitle">
           Judge unjudged results
         </EuiModalHeaderTitle>
       </EuiModalHeader>

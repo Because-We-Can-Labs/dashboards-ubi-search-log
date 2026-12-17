@@ -58,12 +58,12 @@ jobs:
 
       - uses: actions/upload-artifact@v7
         with:
-          name: ubiSearchLog-osd-${{ matrix.osd_version }}
-          path: plugin/build/ubiSearchLog-*-osd-${{ matrix.osd_version }}.zip
+          name: ubiVisualiser-osd-${{ matrix.osd_version }}
+          path: plugin/build/ubiVisualiser-*-osd-${{ matrix.osd_version }}.zip
 
       - name: Attach to the release
         if: github.ref_type == 'tag'
         uses: softprops/action-gh-release@v3
         with:
           prerelease: ${{ contains(github.ref_name, '-') }}
-          files: plugin/build/ubiSearchLog-*-osd-${{ matrix.osd_version }}.zip
+          files: plugin/build/ubiVisualiser-*-osd-${{ matrix.osd_version }}.zip

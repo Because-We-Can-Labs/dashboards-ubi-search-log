@@ -1,15 +1,15 @@
 #!/usr/bin/env bash
-# Copyright dashboards-ubi-search-log contributors
+# Copyright dashboards-ubi-visualiser contributors
 # SPDX-License-Identifier: Apache-2.0
 #
-# Build ubi_search_log into build/ubiSearchLog-<plugin version>-osd-$OSD_VERSION.zip.
+# Build ubi_visualiser into build/ubiVisualiser-<plugin version>-osd-$OSD_VERSION.zip.
 # The plugin only builds inside an OSD source checkout of that exact version: this
 # copies the source there, runs the tests, type-checks and builds.
 set -euo pipefail
 OSD_VERSION=${OSD_VERSION:-3.10.0}
 OSD_DIR=${OSD_DIR:-$HOME/work/osd/OpenSearch-Dashboards-$OSD_VERSION}
 HERE=$(cd "$(dirname "$0")" && pwd)
-DEST="$OSD_DIR/plugins/ubi_search_log"
+DEST="$OSD_DIR/plugins/ubi_visualiser"
 
 if [ ! -d "$OSD_DIR/node_modules" ]; then
   echo "need a bootstrapped checkout at $OSD_DIR:" >&2
@@ -27,14 +27,14 @@ cd "$OSD_DIR"
 if [ -z "${CI:-}" ] && [ -s "$HOME/.nvm/nvm.sh" ]; then source "$HOME/.nvm/nvm.sh" && nvm use >/dev/null; fi
 (cd "$DEST" && yarn install --frozen-lockfile --ignore-scripts --silent)   # the plugin's own deps (Claude SDK)
 node scripts/jest --roots "$DEST"   # only this plugin; never the whole OSD suite, it wipes plugins/
-node node_modules/.bin/tsc -p "plugins/ubi_search_log/tsconfig.json" --noEmit
+node node_modules/.bin/tsc -p "plugins/ubi_visualiser/tsconfig.json" --noEmit
 (cd "$DEST" && node ../../node_modules/.bin/eslint --max-warnings 0 .)
 cd "$DEST"
 node ../../scripts/plugin_helpers build --opensearch-dashboards-version "$OSD_VERSION"
 # name the zip after both versions: plugin_helpers only puts the Dashboards one in it
 VERSION=$(node -p 'require("./opensearch_dashboards.json").version')
-ZIP="$HERE/build/ubiSearchLog-$VERSION-osd-$OSD_VERSION.zip"
+ZIP="$HERE/build/ubiVisualiser-$VERSION-osd-$OSD_VERSION.zip"
 mkdir -p "$HERE/build"
-rm -f "$HERE/build/ubiSearchLog-"*"$OSD_VERSION.zip"   # one zip per Dashboards version, so a glob finds it
-cp build/ubiSearchLog-"$OSD_VERSION".zip "$ZIP"
+rm -f "$HERE/build/ubiVisualiser-"*"$OSD_VERSION.zip"   # one zip per Dashboards version, so a glob finds it
+cp build/ubiVisualiser-"$OSD_VERSION".zip "$ZIP"
 echo "built $ZIP"

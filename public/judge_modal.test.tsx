@@ -1,5 +1,5 @@
 /*
- * Copyright dashboards-ubi-search-log contributors
+ * Copyright dashboards-ubi-visualiser contributors
  * SPDX-License-Identifier: Apache-2.0
  */
 
@@ -41,7 +41,7 @@ describe('JudgeModal', () => {
   it('shows the count for the filters before anything runs', async () => {
     const { http, post } = setup([]);
     await screen.findByText('25');
-    expect(http.get).toHaveBeenCalledWith('/api/ubi_search_log/judge/unjudged', { query: FILTERS });
+    expect(http.get).toHaveBeenCalledWith('/api/ubi_visualiser/judge/unjudged', { query: FILTERS });
     expect(screen.getByText(/2 more are skipped/)).toBeTruthy();
     expect(post).not.toHaveBeenCalled();
   });

@@ -1,5 +1,5 @@
 /*
- * Copyright dashboards-ubi-search-log contributors
+ * Copyright dashboards-ubi-visualiser contributors
  * SPDX-License-Identifier: Apache-2.0
  */
 

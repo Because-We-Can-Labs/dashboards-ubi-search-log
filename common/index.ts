@@ -1,13 +1,13 @@
 /*
- * Copyright dashboards-ubi-search-log contributors
+ * Copyright dashboards-ubi-visualiser contributors
  * SPDX-License-Identifier: Apache-2.0
  */
 
 import { RawXgboost, xgboostShap, xgboostUnsupported } from './tree_shap';
 
-export const PLUGIN_ID = 'ubiSearchLog';
-export const PLUGIN_NAME = 'UBI Search Log';
-export const API_BASE = '/api/ubi_search_log';
+export const PLUGIN_ID = 'ubiVisualiser';
+export const PLUGIN_NAME = 'UBI Visualiser';
+export const API_BASE = '/api/ubi_visualiser';
 
 export const JUDGE_PROVIDERS = ['anthropic', 'openai', 'typesafe'] as const;
 export type JudgeProvider = (typeof JUDGE_PROVIDERS)[number];

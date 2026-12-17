@@ -1,5 +1,5 @@
 /*
- * Copyright dashboards-ubi-search-log contributors
+ * Copyright dashboards-ubi-visualiser contributors
  * SPDX-License-Identifier: Apache-2.0
  */
 
@@ -365,7 +365,7 @@ function ApiKeyField({
         title={KEY_SOURCE[source ?? 'none']}
       >
         <p>
-          Stored keys are saved unencrypted in the ubi_search_log_settings index: anyone who can
+          Stored keys are saved unencrypted in the ubi_visualiser_settings index: anyone who can
           read that index can read them. The key is saved right away, not with the Save button.
         </p>
       </EuiCallOut>
@@ -627,7 +627,7 @@ export function SettingsModal({ http, notifications, range, onClose, onSaved }: 
     setError(null);
     try {
       await http.put(`${API_BASE}/settings`, { body: JSON.stringify(settings) });
-      notifications.toasts.addSuccess('UBI Search Log settings saved');
+      notifications.toasts.addSuccess('UBI Visualiser settings saved');
       onSaved(settings);
       onClose();
     } catch (e) {
@@ -638,9 +638,9 @@ export function SettingsModal({ http, notifications, range, onClose, onSaved }: 
   };
 
   return (
-    <EuiModal onClose={onClose} style={{ width: 720 }} aria-labelledby="ubiSearchLogSettingsTitle">
+    <EuiModal onClose={onClose} style={{ width: 720 }} aria-labelledby="ubiVisualiserSettingsTitle">
       <EuiModalHeader>
-        <EuiModalHeaderTitle id="ubiSearchLogSettingsTitle">Settings</EuiModalHeaderTitle>
+        <EuiModalHeaderTitle id="ubiVisualiserSettingsTitle">Settings</EuiModalHeaderTitle>
       </EuiModalHeader>
       <EuiModalBody>
         {error && (

@@ -1,5 +1,5 @@
 /*
- * Copyright dashboards-ubi-search-log contributors
+ * Copyright dashboards-ubi-visualiser contributors
  * SPDX-License-Identifier: Apache-2.0
  */
 
@@ -264,7 +264,9 @@ function toRow(
   };
 }
 
-const SETTINGS_INDEX = 'ubi_search_log_settings';
+const SETTINGS_INDEX = 'ubi_visualiser_settings';
+// where versions before the rename to UBI Visualiser kept them: read while the new index lacks a section
+const LEGACY_SETTINGS_INDEX = 'ubi_search_log_settings';
 
 /** One doc per section; a section never saved reads as its defaults. */
 const segmentSchema = schema.oneOf(
@@ -283,13 +285,11 @@ interface FrequencyAggs {
 async function readSection<T extends object>(
   client: OpenSearchClient,
   id: string,
-  defaults: T
+  defaults: T,
+  index = SETTINGS_INDEX
 ): Promise<T> {
   try {
-    const { body }: { body: { _source: Partial<T> } } = await client.get({
-      index: SETTINGS_INDEX,
-      id,
-    });
+    const { body }: { body: { _source: Partial<T> } } = await client.get({ index, id });
     // only the fields defaults knows: a field removed from the plugin may still be stored,
     // and sending it back with the next save would fail validation
     const out = { ...defaults };
@@ -297,8 +297,11 @@ async function readSection<T extends object>(
       if (body._source[k] !== undefined) out[k] = body._source[k] as T[keyof T];
     return out;
   } catch (e) {
-    if (statusOf(e) === 404) return defaults; // nothing saved yet, or no index yet
-    throw e;
+    if (statusOf(e) !== 404) throw e;
+    // nothing saved here yet: an install from before the rename may have it in the old index
+    return index === SETTINGS_INDEX
+      ? readSection(client, id, defaults, LEGACY_SETTINGS_INDEX)
+      : defaults;
   }
 }
 

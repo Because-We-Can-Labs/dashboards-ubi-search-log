@@ -12,7 +12,7 @@ and file access.
 
 ## Decision
 
-Settings live in the `ubi_search_log_settings` index, one document per section: `general`,
+Settings live in the `ubi_visualiser_settings` index, one document per section: `general`,
 `indices`, `segments`, `judge`, `api_keys`. Reads keep only the fields a section's defaults know,
 so a field removed in a later version does not block saving.
 
@@ -24,6 +24,6 @@ logs or error messages.
 ## Consequences
 
 - Settings are shared by every user of the Dashboards instance and survive restarts.
-- Keys are **not encrypted**. Anyone who can read `ubi_search_log_settings` can read them, so
+- Keys are **not encrypted**. Anyone who can read `ubi_visualiser_settings` can read them, so
   that index's read access must be restricted.
 - `UBI_JUDGE_API_KEY` is sent to whichever provider and base URL is selected.

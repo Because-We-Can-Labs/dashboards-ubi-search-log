@@ -1,4 +1,4 @@
-# UBI Search Log
+# UBI Visualiser
 
 An OpenSearch Dashboards plugin for search relevance work on top of
 [User Behavior Insights](https://github.com/opensearch-project/user-behavior-insights) (UBI).
@@ -94,19 +94,23 @@ from the release URL:
 
 ```sh
 bin/opensearch-dashboards-plugin install \
-  https://github.com/It-Depends-Lab/dashboards-ubi-search-log/releases/download/v<version>/ubiSearchLog-<version>-osd-<dashboards-version>.zip
+  https://github.com/It-Depends-Lab/dashboards-ubi-visualiser/releases/download/v<version>/ubiVisualiser-<version>-osd-<dashboards-version>.zip
 ```
 
-or download it and use `file:///path/to/ubiSearchLog-<version>-osd-<dashboards-version>.zip`. The file name is only a label:
+or download it and use `file:///path/to/ubiVisualiser-<version>-osd-<dashboards-version>.zip`. The file name is only a label:
 the installer reads the versions from the manifest inside the zip.
 
 A plugin only loads on the exact Dashboards version it was built for.
 
 ## Settings and API keys
 
-Settings live in the `ubi_search_log_settings` index: one document each for `general`,
+Settings live in the `ubi_visualiser_settings` index: one document each for `general`,
 `features`, `indices`, `segments`, `judge` and `api_keys`. Features: which of the Diversity and
 Journeys tabs are shown (Searches and Sessions always are).
+
+Upgrading from UBI Search Log (before 1.3): settings were kept in `ubi_search_log_settings`. Any
+section not yet saved in the new index is read from there, so nothing is lost. Once you have
+saved the settings and each API key again, delete the old index: it holds the keys unencrypted.
 
 - Indices: the UBI data prefix, which names the UBI indices `<prefix>_queries`, `<prefix>_events`
   and the judgements index `<prefix>_judgments` (default `ubi`: the UBI plugin's own names; use an
@@ -117,7 +121,7 @@ Journeys tabs are shown (Searches and Sessions always are).
   searched equally often share a segment. The tab previews the split for the list's time range.
 
 A judge API key is entered in Settings → LLM-as-judge and stored per provider
-(`PUT`/`DELETE /api/ubi_search_log/api_keys/{provider}`). It is write-only: no response ever
+(`PUT`/`DELETE /api/ubi_visualiser/api_keys/{provider}`). It is write-only: no response ever
 contains it, only whether one is stored. It is **not encrypted**, so restrict read access to that
 index. A provider without a stored key falls back to the `UBI_JUDGE_API_KEY` environment variable
 of Dashboards.
@@ -129,7 +133,7 @@ The plugin builds inside an OpenSearch Dashboards source checkout of the target 
 ```sh
 git clone --depth 1 --branch 3.10.0 https://github.com/opensearch-project/OpenSearch-Dashboards ~/work/osd/OpenSearch-Dashboards-3.10.0
 cd ~/work/osd/OpenSearch-Dashboards-3.10.0 && nvm install && yarn osd bootstrap
-./build.sh        # tests, type-check, lint (0 warnings), build/ubiSearchLog-<version>-osd-3.10.0.zip
+./build.sh        # tests, type-check, lint (0 warnings), build/ubiVisualiser-<version>-osd-3.10.0.zip
 ```
 
 `OSD_VERSION` and `OSD_DIR` override the version and checkout path.
@@ -143,7 +147,7 @@ Dashboards version, add it to the workflow's `osd_version` matrix.
 
 ## API
 
-`/api/ubi_search_log/searches`, `/api/ubi_search_log/searches/{id}` and `/api/ubi_search_log/settings`;
+`/api/ubi_visualiser/searches`, `/api/ubi_visualiser/searches/{id}` and `/api/ubi_visualiser/settings`;
 request and response fields are snake_case, as OpenSearch Dashboards conventions ask.
 
 ## Decisions
