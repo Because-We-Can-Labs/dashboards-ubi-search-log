@@ -25,6 +25,7 @@ import {
   sessionJourney,
   toRelevance,
   validateGeneralSettings,
+  ubiIndexNames,
   validateIndices,
   validateJudgeSettings,
   validateSegmentSettings,
@@ -196,19 +197,20 @@ describe('judging', () => {
 });
 
 describe('validateIndices', () => {
-  it('takes names and read patterns, one plain name for judgements', () => {
+  it('names the UBI indices after a lowercase prefix', () => {
     expect(validateIndices(DEFAULT_INDICES)).toEqual([]);
-    expect(
-      validateIndices({
-        ...DEFAULT_INDICES,
-        queries: 'ubi_queries-*',
-        events: 'a,b',
-        judgments: 'my_judgments',
-      })
-    ).toEqual([]);
-    expect(
-      validateIndices({ ...DEFAULT_INDICES, queries: 'UBI', events: '', judgments: 'j-*' })
-    ).toHaveLength(3);
+    expect(DEFAULT_INDICES).toMatchObject({
+      queries: 'ubi_queries',
+      events: 'ubi_events',
+      judgments: 'ubi_judgments',
+    });
+    expect(ubiIndexNames('chorus')).toEqual({
+      queries: 'chorus_queries',
+      events: 'chorus_events',
+      judgments: 'chorus_judgments',
+    });
+    expect(validateIndices({ ...DEFAULT_INDICES, prefix: 'UBI' })).toHaveLength(1);
+    expect(validateIndices({ ...DEFAULT_INDICES, prefix: '' })).toHaveLength(1);
   });
   it('needs the documents index only while the judge is on', () => {
     expect(validateIndices(DEFAULT_INDICES, true)).toEqual([

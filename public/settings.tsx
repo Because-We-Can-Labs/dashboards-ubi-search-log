@@ -36,6 +36,7 @@ import {
   API_BASE,
   DEFAULT_GENERAL_SETTINGS,
   DEFAULT_INDICES,
+  ubiIndexNames,
   DEFAULT_JUDGE_PROMPT,
   DEFAULT_JUDGE_SETTINGS,
   DEFAULT_FEATURE_SETTINGS,
@@ -77,24 +78,24 @@ const PROVIDERS: Array<{ value: JudgeProvider; text: string; model: string }> = 
 
 const INDEX_FIELDS: Array<{ key: keyof Indices; label: string; help: string }> = [
   {
-    key: 'collection',
-    label: 'Collection name',
-    help: 'Optional. Saving stores these indices under this name; switch between saved collections in the page header.',
+    key: 'prefix',
+    label: 'UBI data prefix',
+    help: 'The UBI indices are named after it: <prefix>_queries, <prefix>_events and <prefix>_judgments. ubi gives the UBI plugin defaults.',
   },
   {
     key: 'queries',
     label: 'Queries index',
-    help: 'Searches the UBI plugin records. A pattern such as ubi_queries-* works too.',
+    help: 'Searches the UBI plugin records. Follows the prefix.',
   },
   {
     key: 'events',
     label: 'Events index',
-    help: 'Clicks and other events your application sends. A pattern works too.',
+    help: 'Clicks and other events your application sends. Follows the prefix.',
   },
   {
     key: 'judgments',
     label: 'Judgements index',
-    help: 'Relevance judgements: written by you and by the LLM judge. One index name.',
+    help: 'Relevance judgements: written by you and by the LLM judge. Follows the prefix.',
   },
   {
     key: 'docs_index',
@@ -112,6 +113,8 @@ const INDEX_FIELDS: Array<{ key: keyof Indices; label: string; help: string }> =
     help: 'Comma-separated fields that name each result in a search and for the judge, e.g. title,description.',
   },
 ];
+
+const DERIVED: Array<keyof Indices> = ['queries', 'events', 'judgments']; // from the prefix
 
 function IndicesTab({
   indices,
@@ -131,7 +134,15 @@ function IndicesTab({
           <EuiFieldText
             value={indices[key]}
             placeholder={DEFAULT_INDICES[key] || 'products'}
-            onChange={(e) => set({ ...indices, [key]: e.target.value.trim() })}
+            readOnly={DERIVED.includes(key)}
+            onChange={(e) => {
+              const v = e.target.value.trim();
+              set(
+                key === 'prefix'
+                  ? { ...indices, prefix: v, ...ubiIndexNames(v) }
+                  : { ...indices, [key]: v }
+              );
+            }}
           />
         </EuiFormRow>
       ))}

@@ -13,9 +13,10 @@ also needs the shop's product catalogue, whose name and fields differ per shop.
 
 Settings → Indices holds:
 
-- queries (`ubi_queries`) and events (`ubi_events`): read-only, so names, patterns and
-  comma-separated lists are allowed;
-- judgements (`ubi_judgments`): written to, so one plain index name;
+- the UBI data prefix (default `ubi`). The UBI indices are named after it: queries
+  `<prefix>_queries`, events `<prefix>_events` and judgements `<prefix>_judgments`, so the
+  defaults are the UBI plugin's own names. (Amended 2026-12-17: the three names were set one by
+  one before, and queries and events could be patterns or lists.)
 - the documents index, its id field (`_id` for the document id) and the text fields the judge is
   shown. Required only while the judge is on.
 
@@ -24,3 +25,4 @@ Settings → Indices holds:
 - Whatever writes your own judgements must use the same index name; renaming the judgements index
   in the plugin alone separates the two.
 - A missing index shows OpenSearch's "no such index" error on the page.
+- Indices named otherwise, split or rolled over need an alias with the prefixed name.

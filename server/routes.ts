@@ -11,8 +11,8 @@ import {
   API_BASE,
   clickStats,
   DEFAULT_GENERAL_SETTINGS,
-  CollectionsResponse,
   DEFAULT_INDICES,
+  ubiIndexNames,
   ConversionCheck,
   EventTimeline,
   JourneyCohort,
@@ -308,27 +308,11 @@ const readGeneral = (client: OpenSearchClient) =>
 const readSegments = (client: OpenSearchClient) =>
   readSection<SegmentSettings>(client, 'segments', DEFAULT_SEGMENT_SETTINGS);
 
-const readIndices = (client: OpenSearchClient) =>
-  readSection<Indices>(client, 'indices', DEFAULT_INDICES);
-
-// named index sets, one settings doc: { items: [{ name, indices }] }
-const COLLECTIONS_ID = 'collections';
-interface StoredCollections {
-  items: Array<{ name: string; indices: Indices }>;
-}
-const readCollections = (client: OpenSearchClient) =>
-  readSection<StoredCollections>(client, COLLECTIONS_ID, { items: [] });
-
-async function saveCollection(client: OpenSearchClient, indices: Indices) {
-  const { items } = await readCollections(client);
-  const body: StoredCollections = {
-    items: [
-      ...items.filter((c) => c.name !== indices.collection),
-      { name: indices.collection, indices },
-    ].sort((a, b) => a.name.localeCompare(b.name)),
-  };
-  await client.index({ index: SETTINGS_INDEX, id: COLLECTIONS_ID, body, refresh: 'wait_for' });
-}
+// the UBI index names always follow the prefix, whatever an older version stored
+const readIndices = async (client: OpenSearchClient): Promise<Indices> => {
+  const s = await readSection<Indices>(client, 'indices', DEFAULT_INDICES);
+  return { ...s, ...ubiIndexNames(s.prefix) };
+};
 
 async function readSettings(client: OpenSearchClient): Promise<Settings> {
   return {
@@ -393,7 +377,7 @@ export function defineRoutes(router: IRouter) {
             torso: schema.number(),
           }),
           indices: schema.object({
-            collection: schema.string({ maxLength: 100 }),
+            prefix: schema.string({ maxLength: 200 }),
             queries: schema.string({ maxLength: 255 }),
             events: schema.string({ maxLength: 255 }),
             judgments: schema.string({ maxLength: 255 }),
@@ -423,6 +407,7 @@ export function defineRoutes(router: IRouter) {
     },
     async (context, request, response) => {
       const settings: Settings = request.body;
+      Object.assign(settings.indices, ubiIndexNames(settings.indices.prefix));
       const errors = [
         ...validateGeneralSettings(settings.general),
         ...validateIndices(settings.indices, settings.judge.enabled),
@@ -435,7 +420,6 @@ export function defineRoutes(router: IRouter) {
         for (const [id, body] of Object.entries(settings)) {
           await os.index({ index: SETTINGS_INDEX, id, body, refresh: 'wait_for' });
         }
-        if (settings.indices.collection) await saveCollection(os, settings.indices);
         return response.ok({ body: await settingsResponse(os, settings) });
       } catch (e) {
         return response.customError({ statusCode: statusOf(e), body: { message: messageOf(e) } });
@@ -712,42 +696,6 @@ export function defineRoutes(router: IRouter) {
         return response.ok({
           body: await discovery(os, await readIndices(os), request.query),
         });
-      } catch (e) {
-        return response.customError({ statusCode: statusOf(e), body: { message: messageOf(e) } });
-      }
-    }
-  );
-
-  router.get(
-    { path: `${API_BASE}/collections`, validate: false },
-    async (context, request, response) => {
-      const os: OpenSearchClient = context.core.opensearch.client.asCurrentUser;
-      try {
-        const body: CollectionsResponse = {
-          names: (await readCollections(os)).items.map((c) => c.name),
-          active: (await readIndices(os)).collection,
-        };
-        return response.ok({ body });
-      } catch (e) {
-        return response.customError({ statusCode: statusOf(e), body: { message: messageOf(e) } });
-      }
-    }
-  );
-
-  // make a saved collection's indices the current ones
-  router.post(
-    {
-      path: `${API_BASE}/collections/{name}/use`,
-      validate: { params: schema.object({ name: schema.string({ maxLength: 100 }) }) },
-    },
-    async (context, request, response) => {
-      const os: OpenSearchClient = context.core.opensearch.client.asCurrentUser;
-      try {
-        const found = (await readCollections(os)).items.find((c) => c.name === request.params.name);
-        if (!found) return response.notFound({ body: { message: 'no such collection' } });
-        const body = { ...DEFAULT_INDICES, ...found.indices };
-        await os.index({ index: SETTINGS_INDEX, id: 'indices', body, refresh: 'wait_for' });
-        return response.ok({ body: { active: found.name } });
       } catch (e) {
         return response.customError({ statusCode: statusOf(e), body: { message: messageOf(e) } });
       }

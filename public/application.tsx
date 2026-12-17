@@ -48,7 +48,6 @@ import {
 import { SettingsModal } from './settings';
 import {
   API_BASE,
-  CollectionsResponse,
   DEFAULT_FEATURE_SETTINGS,
   DEFAULT_GENERAL_SETTINGS,
   GeneralSettings,
@@ -477,14 +476,6 @@ function App({
     setCutoff(g.ndcg_cutoff);
   };
 
-  const [collections, setCollections] = useState<CollectionsResponse | null>(null);
-  useEffect(() => {
-    http
-      .get<CollectionsResponse>(`${API_BASE}/collections`)
-      .then(setCollections)
-      .catch(() => {}); // no switcher without saved collections
-  }, [http, settingsOpen]); // saving settings may add one
-
   useEffect(() => {
     http
       .get<SettingsResponse>(`${API_BASE}/settings`)
@@ -683,32 +674,6 @@ function App({
           </EuiFlexItem>
           <EuiFlexItem grow={false}>
             <EuiFlexGroup gutterSize="s" alignItems="center" responsive={false}>
-              {collections && collections.names.length > 0 && (
-                <EuiFlexItem grow={false} style={{ minWidth: 220 }}>
-                  <EuiSelect
-                    compressed
-                    prepend="Collection"
-                    aria-label="Collection: the set of indices this page reads"
-                    value={collections.active}
-                    options={[
-                      ...(collections.names.includes(collections.active)
-                        ? []
-                        : [{ value: collections.active, text: '(unsaved indices)' }]),
-                      ...collections.names.map((n) => ({ value: n, text: n })),
-                    ]}
-                    onChange={(e) =>
-                      http
-                        .post(`${API_BASE}/collections/${encodeURIComponent(e.target.value)}/use`)
-                        .then(() => window.location.reload()) // every tab reads the new indices
-                        .catch((err) =>
-                          notifications.toasts.addDanger(
-                            `Could not switch collection: ${httpErrorMessage(err)}`
-                          )
-                        )
-                    }
-                  />
-                </EuiFlexItem>
-              )}
               <EuiFlexItem grow={false}>
                 <EuiToolTip content="Settings">
                   <EuiButtonIcon

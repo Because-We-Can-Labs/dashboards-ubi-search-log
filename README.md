@@ -105,11 +105,13 @@ A plugin only loads on the exact Dashboards version it was built for.
 ## Settings and API keys
 
 Settings live in the `ubi_search_log_settings` index: one document each for `general`,
-`indices`, `segments`, `judge` and `api_keys`.
+`features`, `indices`, `segments`, `judge` and `api_keys`. Features: which of the Diversity and
+Journeys tabs are shown (Searches and Sessions always are).
 
-- Indices: the UBI queries, events and judgements indices (defaults `ubi_queries`, `ubi_events`,
-  `ubi_judgments`; queries and events may be patterns), and the documents index the judge reads
-  result text from, with its id field and text fields.
+- Indices: the UBI data prefix, which names the UBI indices `<prefix>_queries`, `<prefix>_events`
+  and the judgements index `<prefix>_judgments` (default `ubi`: the UBI plugin's own names; use an
+  alias for indices named otherwise), and the documents index the judge reads result text from,
+  with its id field and text fields.
 - Query segments: head / torso / tail. Queries are ranked by how often they were
   searched; head covers the first 33% of all searches, torso the next 34%, tail the rest, and queries
   searched equally often share a segment. The tab previews the split for the list's time range.

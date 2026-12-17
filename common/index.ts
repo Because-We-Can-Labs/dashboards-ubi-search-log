@@ -325,7 +325,9 @@ export function validateGeneralSettings(s: GeneralSettings): string[] {
 
 /** Where UBI's data is; the defaults are the names the UBI plugin creates. */
 export interface Indices {
-  collection: string; // a name for this set of indices: saved under it, picked in the header
+  // UBI's indices are named after one prefix: <prefix>_queries, <prefix>_events and the
+  // judgements index <prefix>_judgments; the three fields below always follow it
+  prefix: string;
   queries: string;
   events: string;
   judgments: string; // written by you and by the LLM judge
@@ -336,11 +338,16 @@ export interface Indices {
   docs_fields: string; // comma-separated
 }
 
+/** The UBI index names for a prefix; 'ubi' gives UBI's own defaults. */
+export const ubiIndexNames = (prefix: string) => ({
+  queries: `${prefix}_queries`,
+  events: `${prefix}_events`,
+  judgments: `${prefix}_judgments`,
+});
+
 export const DEFAULT_INDICES: Indices = {
-  collection: '',
-  queries: 'ubi_queries',
-  events: 'ubi_events',
-  judgments: 'ubi_judgments',
+  prefix: 'ubi',
+  ...ubiIndexNames('ubi'),
   docs_index: '',
   docs_id_field: '_id',
   docs_fields: 'title,description',
@@ -349,7 +356,8 @@ export const DEFAULT_INDICES: Indices = {
 /** judgeOn: the LLM judge needs the documents index, unused otherwise. */
 export function validateIndices(s: Indices, judgeOn = false): string[] {
   const errors: string[] = [];
-  if (s.collection.length > 100) errors.push('collection name: at most 100 characters');
+  if (!/^[a-z0-9][a-z0-9._-]*$/.test(s.prefix))
+    errors.push('UBI data prefix: lowercase letters, digits, ".", "_" or "-"');
   // read-only indices may be patterns or lists (ubi_queries-*); judgements is written to
   const readable = /^[a-z0-9][a-z0-9._*,-]*$/;
   if (!readable.test(s.queries)) errors.push('queries index: lowercase name or pattern');
@@ -475,12 +483,6 @@ export interface Settings {
   indices: Indices;
   segments: SegmentSettings;
   judge: JudgeSettings;
-}
-
-/** The saved index sets, and the one in use ('' when the current indices have no name). */
-export interface CollectionsResponse {
-  names: string[];
-  active: string;
 }
 
 /** Events (and search records) per action over a time range, for the event charts. */
