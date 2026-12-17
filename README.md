@@ -15,11 +15,24 @@ It does three things:
 One row per search from `ubi_queries`, joined with its `ubi_events`:
 
 - results, clicks, top and lowest click rank, reciprocal rank, and MRR for the page
-- filters by time range, query prefix and query segment (head / torso / tail, by share of traffic)
+- filters by time range, query prefix, query segment (head / torso / tail, by share of traffic)
+  and event (searches whose own events, by `query_id`, include an action such as `click`)
 - a detail panel per search: the results in the order shown, their relevance, clicks, carts
   and purchases, every event, and the query sent to OpenSearch
 
 ![Search log](docs/images/search-log.png)
+
+### Sessions
+
+The **Sessions** tab groups searches and events by UBI's `session_id`, newest first. Filter by the
+number of searches and by an event anywhere in the session (for example "Has purchase"). A
+session's panel shows its totals (searches, distinct products returned, purchases, and purchases
+an earlier search had returned) and one timeline of its searches and events, each search linked
+to its own panel.
+
+Searches are counted from the queries index, so installations that log no `search` event still
+get them. `session_id` is optional in UBI: without it this tab stays empty. See
+[ADR 10](docs/adr/0010-sessions-view.md).
 
 ## 2. Judgments and metrics
 

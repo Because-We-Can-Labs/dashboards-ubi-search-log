@@ -30,6 +30,8 @@ import {
   EuiSpacer,
   EuiStat,
   EuiSuperDatePicker,
+  EuiTab,
+  EuiTabs,
   EuiText,
   EuiTextColor,
   EuiTitle,
@@ -40,6 +42,7 @@ import {
   CoreStart,
   HttpStart,
   NotificationsStart,
+  ScopedHistory,
 } from '../../../src/core/public';
 import { SettingsModal } from './settings';
 import {
@@ -61,6 +64,8 @@ import {
 import { httpErrorMessage } from './http_error';
 import { JudgeModal } from './judge_modal';
 import { LtrNote, ltrColumns, useLtr } from './ltr_explanation';
+import { ActionBadges } from './badges';
+import { SessionsView } from './sessions';
 
 /** OUI has no robot icon: a small one for the judge button. */
 const RobotIcon = (props: SVGProps<SVGSVGElement>) => (
@@ -213,24 +218,6 @@ function Grade({ j }: { j: JudgmentInfo | null }) {
   );
 }
 
-function ActionBadges({ actions }: { actions: Record<string, number> }) {
-  return (
-    <>
-      {Object.entries(actions)
-        .filter(([name]) => name !== 'click')
-        .map(([name, n]) => (
-          <EuiBadge
-            key={name}
-            color={name === 'purchase' ? 'accent' : 'primary'}
-            title={`${n} ${name} event${n > 1 ? 's' : ''} that came from this search`}
-          >
-            {name} {n > 1 ? `×${n}` : ''}
-          </EuiBadge>
-        ))}
-    </>
-  );
-}
-
 function SearchFlyout({
   http,
   queryId,
@@ -367,16 +354,7 @@ function SearchFlyout({
                   },
                   {
                     name: 'Events',
-                    render: (r: (typeof results)[number]) => (
-                      <>
-                        {r.actions.click ? (
-                          <EuiBadge color="secondary" title="The user clicked this result">
-                            click{r.actions.click > 1 ? ` ×${r.actions.click}` : ''}
-                          </EuiBadge>
-                        ) : null}
-                        <ActionBadges actions={r.actions} />
-                      </>
-                    ),
+                    render: (r: (typeof results)[number]) => <ActionBadges actions={r.actions} />,
                   },
                   ...(ltr.ltr ? ltrColumns<(typeof results)[number]>(ltr.ltr) : []),
                 ]}
@@ -429,13 +407,42 @@ function SearchFlyout({
   );
 }
 
-function App({ http, notifications }: { http: HttpStart; notifications: NotificationsStart }) {
+/**
+ * What is open, kept in the URL so it can be linked: ?search=<query_id> (a search's panel),
+ * ?view=sessions (the Sessions tab) and ?view=sessions&session=<session_id> (a session's panel).
+ */
+const urlState = (search: string) => {
+  const p = new URLSearchParams(search);
+  const session = p.get('session');
+  return {
+    search: p.get('search'),
+    session,
+    view: session || p.get('view') === 'sessions' ? ('sessions' as const) : ('searches' as const),
+  };
+};
+const urlOf = (view: 'searches' | 'sessions', session?: string | null) =>
+  view === 'searches'
+    ? ''
+    : `?view=sessions${session ? `&session=${encodeURIComponent(session)}` : ''}`;
+
+function App({
+  http,
+  notifications,
+  history,
+}: {
+  http: HttpStart;
+  notifications: NotificationsStart;
+  history: ScopedHistory;
+}) {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [q, setQ] = useState('');
   const [qDraft, setQDraft] = useState(''); // typed; becomes q after a pause
   const [client, setClient] = useState('');
   const [clientDraft, setClientDraft] = useState(''); // typed, applied on Enter
   const [segment, setSegment] = useState<Segment | ''>('');
+  const [defaultRange, setDefaultRange] = useState(DEFAULT_GENERAL_SETTINGS.default_range);
+  const [event, setEvent] = useState('');
+  const [actions, setActions] = useState<string[]>([]);
   const [range, setRange] = useState({ start: DEFAULT_GENERAL_SETTINGS.default_range, end: 'now' });
   const [page, setPage] = useState({ index: 0, size: DEFAULT_GENERAL_SETTINGS.page_size });
   const [cutoff, setCutoff] = useState(DEFAULT_GENERAL_SETTINGS.ndcg_cutoff);
@@ -445,6 +452,7 @@ function App({ http, notifications }: { http: HttpStart; notifications: Notifica
 
   const applyGeneral = (g: GeneralSettings) => {
     setRange({ start: g.default_range, end: 'now' });
+    setDefaultRange(g.default_range);
     setPage({ index: 0, size: g.page_size });
     setCutoff(g.ndcg_cutoff);
   };
@@ -458,11 +466,21 @@ function App({ http, notifications }: { http: HttpStart; notifications: Notifica
       })
       .catch(() => {}) // unreadable settings: keep the built-in defaults
       .finally(() => setReady(true));
+    http
+      .get<string[]>(`${API_BASE}/events/actions`)
+      .then(setActions)
+      .catch(() => {}); // no events index yet: the filter offers only "Any event"
   }, [http]);
   const [data, setData] = useState<SearchListResponse | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [selected, setSelected] = useState<string | null>(null);
+  const [url, setUrl] = useState(urlState(history.location.search));
+  useEffect(() => history.listen((loc) => setUrl(urlState(loc.search))), [history]);
+  const { view, search: selected, session } = url;
+  const setView = (v: 'searches' | 'sessions') => history.push({ search: urlOf(v) });
+  const setSelected = (id: string | null) =>
+    history.push({ search: id ? `?search=${encodeURIComponent(id)}` : '' });
+  const setSession = (id: string | null) => history.push({ search: urlOf('sessions', id) });
 
   const latest = useRef(0); // with search-as-you-type, only the newest request may set the list
   const load = useCallback(() => {
@@ -476,6 +494,7 @@ function App({ http, notifications }: { http: HttpStart; notifications: Notifica
           q,
           client,
           segment,
+          event,
           from: range.start,
           to: range.end,
           page: page.index,
@@ -485,7 +504,7 @@ function App({ http, notifications }: { http: HttpStart; notifications: Notifica
       .then((d) => call === latest.current && setData(d))
       .catch((e) => call === latest.current && setError(httpErrorMessage(e)))
       .finally(() => call === latest.current && setLoading(false));
-  }, [http, q, client, segment, range, page, ready]);
+  }, [http, q, client, segment, event, range, page, ready]);
 
   // search as you type: apply the query 300 ms after the last keystroke
   useEffect(() => {
@@ -585,8 +604,8 @@ function App({ http, notifications }: { http: HttpStart; notifications: Notifica
     {
       field: 'actions',
       name: head(
-        'Other events',
-        'Add-to-cart, purchase and other non-click events from this search.'
+        'Events',
+        'Every event from this search (same query_id): clicks, add-to-cart, purchases and others.'
       ),
       render: (a: Record<string, number>) => <ActionBadges actions={a} />,
     },
@@ -650,107 +669,140 @@ function App({ http, notifications }: { http: HttpStart; notifications: Notifica
             </EuiFlexGroup>
           </EuiFlexItem>
         </EuiFlexGroup>
+        <EuiTabs>
+          {(['searches', 'sessions'] as const).map((v) => (
+            <EuiTab key={v} isSelected={view === v} onClick={() => setView(v)}>
+              {v === 'searches' ? 'Searches' : 'Sessions'}
+            </EuiTab>
+          ))}
+        </EuiTabs>
         <EuiSpacer />
-        <EuiFlexGroup>
-          <EuiFlexItem>
-            <EuiFieldSearch
-              placeholder="Query starts with…"
-              value={qDraft}
-              onChange={(e) => setQDraft(e.target.value)}
-              aria-label="Query starts with"
-              fullWidth
-            />
-          </EuiFlexItem>
-          <EuiFlexItem grow={false}>
-            <EuiFieldSearch
-              placeholder="User (client_id)"
-              value={clientDraft}
-              onChange={(e) => setClientDraft(e.target.value)}
-              onSearch={(v) => {
-                setClient(v);
-                setPage((p) => ({ ...p, index: 0 }));
-              }}
-            />
-          </EuiFlexItem>
-          <EuiFlexItem grow={false}>
-            <EuiSelect
-              aria-label="Query segment"
-              value={segment}
-              options={[
-                { value: '', text: 'All segments' },
-                ...SEGMENTS.map((x) => ({ value: x, text: x[0].toUpperCase() + x.slice(1) })),
-              ]}
-              onChange={(e) => {
-                setSegment(e.target.value as Segment | '');
-                setPage((p) => ({ ...p, index: 0 }));
-              }}
-            />
-          </EuiFlexItem>
-          <EuiFlexItem grow={false}>
-            <EuiSuperDatePicker
-              start={range.start}
-              end={range.end}
-              onTimeChange={({ start, end }) => {
-                setRange({ start, end });
-                setPage((p) => ({ ...p, index: 0 }));
-              }}
-              onRefresh={load}
-              isLoading={loading}
-            />
-          </EuiFlexItem>
-        </EuiFlexGroup>
-        <EuiSpacer />
-        {error && <EuiCallOut color="danger" title={error} />}
-        {data && (
-          <EuiFlexGroup>
-            <EuiFlexItem grow={false}>
-              <EuiStat title={data.total} description="Searches" titleSize="s" />
-            </EuiFlexItem>
-            <EuiFlexItem grow={false}>
-              <EuiStat
-                title={
-                  <Metric
-                    value={data.page_mrr}
-                    about="MRR over the searches listed on this page; a search nobody clicked adds 0."
-                    whenEmpty="This page lists no searches."
+        {view === 'sessions' ? (
+          <SessionsView
+            http={http}
+            defaultRange={defaultRange}
+            selected={session}
+            onSelect={setSession}
+            onOpenSearch={setSelected}
+          />
+        ) : (
+          <>
+            <EuiFlexGroup wrap>
+              <EuiFlexItem style={{ minWidth: 240 }}>
+                <EuiFieldSearch
+                  placeholder="Query starts with…"
+                  value={qDraft}
+                  onChange={(e) => setQDraft(e.target.value)}
+                  aria-label="Query starts with"
+                  fullWidth
+                />
+              </EuiFlexItem>
+              <EuiFlexItem grow={false}>
+                <EuiFieldSearch
+                  placeholder="User (client_id)"
+                  value={clientDraft}
+                  onChange={(e) => setClientDraft(e.target.value)}
+                  onSearch={(v) => {
+                    setClient(v);
+                    setPage((p) => ({ ...p, index: 0 }));
+                  }}
+                />
+              </EuiFlexItem>
+              <EuiFlexItem grow={false}>
+                <EuiSelect
+                  aria-label="Query segment"
+                  value={segment}
+                  options={[
+                    { value: '', text: 'All segments' },
+                    ...SEGMENTS.map((x) => ({ value: x, text: x[0].toUpperCase() + x.slice(1) })),
+                  ]}
+                  onChange={(e) => {
+                    setSegment(e.target.value as Segment | '');
+                    setPage((p) => ({ ...p, index: 0 }));
+                  }}
+                />
+              </EuiFlexItem>
+              <EuiFlexItem grow={false}>
+                <EuiSelect
+                  aria-label="Searches with this event"
+                  value={event}
+                  options={[
+                    { value: '', text: 'Any event' },
+                    ...actions.map((a) => ({ value: a, text: `Has ${a}` })),
+                  ]}
+                  onChange={(e) => {
+                    setEvent(e.target.value);
+                    setPage((p) => ({ ...p, index: 0 }));
+                  }}
+                />
+              </EuiFlexItem>
+              <EuiFlexItem grow={false}>
+                <EuiSuperDatePicker
+                  start={range.start}
+                  end={range.end}
+                  onTimeChange={({ start, end }) => {
+                    setRange({ start, end });
+                    setPage((p) => ({ ...p, index: 0 }));
+                  }}
+                  onRefresh={load}
+                  isLoading={loading}
+                />
+              </EuiFlexItem>
+            </EuiFlexGroup>
+            <EuiSpacer />
+            {error && <EuiCallOut color="danger" title={error} />}
+            {data && (
+              <EuiFlexGroup>
+                <EuiFlexItem grow={false}>
+                  <EuiStat title={data.total} description="Searches" titleSize="s" />
+                </EuiFlexItem>
+                <EuiFlexItem grow={false}>
+                  <EuiStat
+                    title={
+                      <Metric
+                        value={data.page_mrr}
+                        about="MRR over the searches listed on this page; a search nobody clicked adds 0."
+                        whenEmpty="This page lists no searches."
+                      />
+                    }
+                    description="MRR (this page)"
+                    titleSize="s"
                   />
-                }
-                description="MRR (this page)"
-                titleSize="s"
-              />
-            </EuiFlexItem>
-            <EuiFlexItem grow={false}>
-              <EuiStat
-                title={
-                  <Metric
-                    value={data.page_ndcg}
-                    about="Average nDCG over the searches on this page that have one."
-                    whenEmpty="No search on this page has a positive relevance label."
+                </EuiFlexItem>
+                <EuiFlexItem grow={false}>
+                  <EuiStat
+                    title={
+                      <Metric
+                        value={data.page_ndcg}
+                        about="Average nDCG over the searches on this page that have one."
+                        whenEmpty="No search on this page has a positive relevance label."
+                      />
+                    }
+                    description={`nDCG@${cutoff} (this page)`}
+                    titleSize="s"
                   />
-                }
-                description={`nDCG@${cutoff} (this page)`}
-                titleSize="s"
-              />
-            </EuiFlexItem>
-          </EuiFlexGroup>
+                </EuiFlexItem>
+              </EuiFlexGroup>
+            )}
+            <EuiSpacer />
+            <EuiBasicTable
+              tableCaption="Searches recorded by UBI"
+              items={data?.searches ?? []}
+              columns={columns}
+              loading={loading}
+              noItemsMessage={loading ? 'Loading…' : 'No searches in ubi_queries for these filters'}
+              pagination={{
+                pageIndex: page.index,
+                pageSize: page.size,
+                totalItemCount: Math.min(data?.total ?? 0, 10000), // from+size is capped at 10k
+                pageSizeOptions: [...PAGE_SIZES],
+              }}
+              onChange={({ page: p }: Criteria<SearchRow>) =>
+                p && setPage({ index: p.index, size: p.size })
+              }
+            />
+          </>
         )}
-        <EuiSpacer />
-        <EuiBasicTable
-          tableCaption="Searches recorded by UBI"
-          items={data?.searches ?? []}
-          columns={columns}
-          loading={loading}
-          noItemsMessage={loading ? 'Loading…' : 'No searches in ubi_queries for these filters'}
-          pagination={{
-            pageIndex: page.index,
-            pageSize: page.size,
-            totalItemCount: Math.min(data?.total ?? 0, 10000), // from+size is capped at 10k
-            pageSizeOptions: [...PAGE_SIZES],
-          }}
-          onChange={({ page: p }: Criteria<SearchRow>) =>
-            p && setPage({ index: p.index, size: p.size })
-          }
-        />
         {settingsOpen && (
           <SettingsModal
             http={http}
@@ -766,7 +818,7 @@ function App({ http, notifications }: { http: HttpStart; notifications: Notifica
         {judging && (
           <JudgeModal
             http={http}
-            filters={{ q, client, segment, from: range.start, to: range.end }}
+            filters={{ q, client, segment, event, from: range.start, to: range.end }}
             onClose={(judgedAny) => {
               setJudging(false);
               if (judgedAny) load(); // nDCG and Judged change
@@ -775,6 +827,7 @@ function App({ http, notifications }: { http: HttpStart; notifications: Notifica
         )}
         {selected && (
           <SearchFlyout
+            key={selected} // a new id remounts: a late response for the previous one can't land
             http={http}
             queryId={selected}
             cutoff={cutoff}
@@ -786,7 +839,10 @@ function App({ http, notifications }: { http: HttpStart; notifications: Notifica
   );
 }
 
-export const renderApp = ({ http, notifications }: CoreStart, { element }: AppMountParameters) => {
-  ReactDOM.render(<App http={http} notifications={notifications} />, element);
+export const renderApp = (
+  { http, notifications }: CoreStart,
+  { element, history }: AppMountParameters
+) => {
+  ReactDOM.render(<App http={http} notifications={notifications} history={history} />, element);
   return () => ReactDOM.unmountComponentAtNode(element);
 };

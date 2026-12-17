@@ -51,13 +51,15 @@ export function JudgeModal({
   const [remaining, setRemaining] = useState<number | null>(null);
   const cancelled = useRef(false);
 
-  const { q, client, segment, from, to } = filters;
+  const { q, client, segment, event, from, to } = filters;
   useEffect(() => {
     http
-      .get<UnjudgedCount>(`${API_BASE}/judge/unjudged`, { query: { q, client, segment, from, to } })
+      .get<UnjudgedCount>(`${API_BASE}/judge/unjudged`, {
+        query: { q, client, segment, event, from, to },
+      })
       .then(setCount)
       .catch((e) => setError(httpErrorMessage(e)));
-  }, [http, q, client, segment, from, to]);
+  }, [http, q, client, segment, event, from, to]);
 
   const run = async (limit: number) => {
     cancelled.current = false;
@@ -112,7 +114,7 @@ export function JudgeModal({
             <p>
               <strong>{count.pairs}</strong> results have no judgment yet, in {count.queries}{' '}
               queries of the {count.searches} searches that match the list&apos;s current filters
-              (query, user, segment, time range). A result counts once per query.
+              (query, user, segment, event, time range). A result counts once per query.
             </p>
             {count.no_document > 0 && (
               <p>

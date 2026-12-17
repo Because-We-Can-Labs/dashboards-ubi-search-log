@@ -265,6 +265,7 @@ export interface SearchFilters {
   from: string;
   to: string;
   segment: Segment | ''; // '' = all
+  event: string; // action_name the search's own events must include; '' = any
 }
 
 export interface UnjudgedCount {
@@ -520,6 +521,14 @@ export function mean(values: Array<number | null>): number | null {
   return v.length ? v.reduce((s, x) => s + x, 0) / v.length : null;
 }
 
+/** Median of the values (mean of the middle two for an even count), null when there are none. */
+export function median(values: number[]): number | null {
+  if (!values.length) return null;
+  const v = [...values].sort((a, b) => a - b);
+  const m = Math.floor(v.length / 2);
+  return v.length % 2 ? v[m] : (v[m - 1] + v[m]) / 2;
+}
+
 export interface Ndcgs {
   ndcg: number | null; // at the configured cutoff
   judged: number; // results that have a judgment
@@ -707,4 +716,183 @@ export function ltrSplitter(
     };
   }
   return { method: null, reason: type };
+}
+
+// ---- Sessions ----
+
+export interface SessionRow {
+  session_id: string;
+  start: string;
+  end: string;
+  duration_ms: number; // first to last activity
+  searches: number; // query docs in the queries index
+  actions: Record<string, number>; // event counts by action_name
+}
+
+/** Session list columns the server can sort by, over all matching sessions. */
+export type SessionSort = 'start' | 'duration_ms' | 'searches';
+
+export interface SessionListResponse {
+  total: number; // sessions matching the filters, among the newest ones considered
+  truncated: boolean; // the time range holds more sessions than were considered
+  // over all matching sessions, not just this page; null when there are none
+  min_duration_ms: number | null;
+  median_duration_ms: number | null;
+  max_duration_ms: number | null;
+  median_searches: number | null;
+  sessions: SessionRow[];
+}
+
+export interface SessionQueryDoc {
+  query_id: string;
+  timestamp: string;
+  user_query?: string;
+  query_response_hit_ids?: Array<string | null>;
+}
+
+export interface SessionEvent extends UbiEvent {
+  query_id?: string;
+  event_attributes?: UbiEvent['event_attributes'] & { timestamp_origin?: string };
+}
+
+export interface JourneySearch {
+  n: number; // 1-based order in the session
+  query_id: string;
+  timestamp: string;
+  user_query: string;
+  results: number | null; // null: no result list stored
+  clicks: number;
+  new_products: number | null; // results not returned by an earlier search of the session
+  seen_before: number | null;
+  overlap_previous: number | null; // Jaccard with the previous search that has a result list
+}
+
+export interface JourneyPurchase {
+  object_id: string;
+  timestamp: string;
+  first_returned: number | null; // search n that first returned it, before the purchase
+  last_returned: number | null;
+  first_clicked: number | null;
+  tied: number[]; // searches at the purchase's exact millisecond: order unknown
+}
+
+export interface TimelineItem {
+  timestamp: string;
+  action: string; // 'search' for a query doc
+  object_id?: string;
+  search?: number; // n of the search the event belongs to
+  proxy_time: boolean; // timestamp borrowed from the search, not observed
+}
+
+export interface SessionJourney {
+  searches: JourneySearch[];
+  purchases: JourneyPurchase[];
+  timeline: TimelineItem[];
+  distinct_returned: number;
+}
+
+export interface SessionDetailResponse extends SessionJourney {
+  session_id: string;
+  truncated: boolean; // more docs than were read
+}
+
+const objectOf = (e: SessionEvent) => e.event_attributes?.object?.object_id;
+
+/**
+ * A session's searches and events, both sorted by time, as a journey: what each search added,
+ * and which earlier searches returned or led to a click on each purchased product. Descriptive
+ * only: a search that returned a product did not necessarily cause its purchase.
+ */
+export function sessionJourney(queries: SessionQueryDoc[], events: SessionEvent[]): SessionJourney {
+  const t = (ts: string) => Date.parse(ts);
+  const nOf = new Map(queries.map((q, i) => [q.query_id, i + 1]));
+  const clicked = new Map<string, Set<string>>();
+  for (const e of events) {
+    const id = objectOf(e);
+    if (e.action_name === 'click' && e.query_id && id) {
+      clicked.set(e.query_id, (clicked.get(e.query_id) ?? new Set()).add(id));
+    }
+  }
+  const clickCount = (qid: string) =>
+    events.filter((e) => e.action_name === 'click' && e.query_id === qid).length;
+  const hitsOf = (q: SessionQueryDoc) =>
+    q.query_response_hit_ids?.filter((h): h is string => h != null);
+
+  const seen = new Set<string>();
+  let previous: Set<string> | null = null;
+  const searches = queries.map((q, i): JourneySearch => {
+    const hits = hitsOf(q);
+    const s: JourneySearch = {
+      n: i + 1,
+      query_id: q.query_id,
+      timestamp: q.timestamp,
+      user_query: q.user_query ?? '',
+      // every slot: an id the UBI pipeline could not read is still a returned result
+      results: q.query_response_hit_ids ? q.query_response_hit_ids.length : null,
+      clicks: clickCount(q.query_id),
+      new_products: null,
+      seen_before: null,
+      overlap_previous: null,
+    };
+    if (hits) {
+      const cur = new Set(hits);
+      s.new_products = [...cur].filter((h) => !seen.has(h)).length;
+      s.seen_before = cur.size - s.new_products;
+      if (previous) {
+        const union = new Set([...cur, ...previous]).size;
+        const both = [...cur].filter((h) => previous!.has(h)).length;
+        s.overlap_previous = union ? both / union : null;
+      }
+      cur.forEach((h) => seen.add(h));
+      previous = cur;
+    }
+    return s;
+  });
+
+  const purchases = events
+    .filter((e) => e.action_name === 'purchase' && objectOf(e))
+    .map((e): JourneyPurchase => {
+      const id = objectOf(e)!;
+      const at = t(e.timestamp);
+      const returned = queries.filter((q) => hitsOf(q)?.includes(id));
+      const before = returned.filter((q) => t(q.timestamp) < at);
+      const clickedBefore = queries.filter(
+        (q) => t(q.timestamp) < at && clicked.get(q.query_id)?.has(id)
+      );
+      const n = (q?: SessionQueryDoc) => (q ? nOf.get(q.query_id)! : null);
+      return {
+        object_id: id,
+        timestamp: e.timestamp,
+        first_returned: n(before[0]),
+        last_returned: n(before[before.length - 1]),
+        first_clicked: n(clickedBefore[0]),
+        tied: queries
+          .filter(
+            (q) =>
+              t(q.timestamp) === at && (returned.includes(q) || clicked.get(q.query_id)?.has(id))
+          )
+          .map((q) => nOf.get(q.query_id)!),
+      };
+    });
+
+  const timeline: TimelineItem[] = [
+    ...queries.map((q, i) => ({
+      timestamp: q.timestamp,
+      action: 'search',
+      search: i + 1,
+      proxy_time: false,
+    })),
+    // an event mirroring a stored search would list that search twice
+    ...events
+      .filter((e) => !(e.action_name === 'search' && e.query_id && nOf.has(e.query_id)))
+      .map((e) => ({
+        timestamp: e.timestamp,
+        action: e.action_name,
+        object_id: objectOf(e),
+        search: e.query_id ? nOf.get(e.query_id) : undefined,
+        proxy_time: e.event_attributes?.timestamp_origin === 'query_timestamp_proxy',
+      })),
+  ].sort((a, b) => t(a.timestamp) - t(b.timestamp)); // stable: searches first on equal times
+
+  return { searches, purchases, timeline, distinct_returned: seen.size };
 }

@@ -1,0 +1,394 @@
+/*
+ * Copyright dashboards-ubi-search-log contributors
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { useCallback, useEffect, useRef, useState } from 'react';
+import {
+  Criteria,
+  EuiBadge,
+  EuiBasicTable,
+  EuiBasicTableColumn,
+  EuiCallOut,
+  EuiFlexGroup,
+  EuiFlexItem,
+  EuiFlyout,
+  EuiFlyoutBody,
+  EuiFlyoutHeader,
+  EuiLink,
+  EuiSelect,
+  EuiSpacer,
+  EuiStat,
+  EuiSuperDatePicker,
+  EuiText,
+  EuiTitle,
+} from '@elastic/eui';
+import { HttpStart } from '../../../src/core/public';
+import {
+  API_BASE,
+  PAGE_SIZES,
+  SessionDetailResponse,
+  SessionListResponse,
+  SessionRow,
+  SessionSort,
+  TimelineItem,
+} from '../common';
+import { ActionBadges } from './badges';
+import { httpErrorMessage } from './http_error';
+
+const fmtTime = (ts: string) => new Date(ts).toLocaleString();
+const short = (id?: string) => (id ? id.slice(0, 12) : '');
+const dash = (v: number | null | undefined) => (v == null ? '—' : String(v));
+
+export function fmtDuration(ms: number) {
+  const s = Math.round(ms / 1000);
+  if (s < 60) return `${s}s`;
+  if (s < 3600) return `${Math.floor(s / 60)}m ${s % 60}s`;
+  return `${Math.floor(s / 3600)}h ${Math.floor((s % 3600) / 60)}m`;
+}
+
+const MIN_SEARCHES = [
+  { value: '0', text: 'Any number of searches' },
+  { value: '1', text: '1+ searches' },
+  { value: '2', text: '2+ searches' },
+  { value: '5', text: '5+ searches' },
+];
+
+/** Sessions (UBI session_id) with their searches and events, newest first. */
+export function SessionsView({
+  http,
+  defaultRange,
+  selected,
+  onSelect: setSelected,
+  onOpenSearch,
+}: {
+  http: HttpStart;
+  defaultRange: string;
+  selected: string | null; // the session whose panel is open: kept in the URL by the app
+  onSelect: (id: string | null) => void;
+  onOpenSearch: (queryId: string) => void; // opens a search's panel in the search view
+}) {
+  const [range, setRange] = useState({ start: defaultRange, end: 'now' });
+  const [minSearches, setMinSearches] = useState('0');
+  const [event, setEvent] = useState('');
+  const [actions, setActions] = useState<string[]>([]);
+  const [page, setPage] = useState({ index: 0, size: 50 });
+  const [sort, setSort] = useState<{ field: SessionSort; direction: 'asc' | 'desc' }>({
+    field: 'start',
+    direction: 'desc',
+  });
+  const [data, setData] = useState<SessionListResponse | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => setRange({ start: defaultRange, end: 'now' }), [defaultRange]);
+  useEffect(() => {
+    http
+      .get<string[]>(`${API_BASE}/events/actions`, { query: { linked: false } })
+      .then(setActions)
+      .catch(() => {}); // no events index: only "Any event"
+  }, [http]);
+
+  const latest = useRef(0); // only the newest request may set the list
+  const load = useCallback(() => {
+    const call = ++latest.current;
+    setLoading(true);
+    setError(null);
+    http
+      .get<SessionListResponse>(`${API_BASE}/sessions`, {
+        query: {
+          from: range.start,
+          to: range.end,
+          min_searches: Number(minSearches),
+          event,
+          sort: sort.field,
+          direction: sort.direction,
+          page: page.index,
+          size: page.size,
+        },
+      })
+      .then((d) => call === latest.current && setData(d))
+      .catch((e) => call === latest.current && setError(httpErrorMessage(e)))
+      .finally(() => call === latest.current && setLoading(false));
+  }, [http, range, minSearches, event, sort, page]);
+  useEffect(load, [load]);
+
+  const first = () => setPage((p) => ({ ...p, index: 0 }));
+  const columns: Array<EuiBasicTableColumn<SessionRow>> = [
+    {
+      field: 'session_id',
+      name: 'Session',
+      width: '140px',
+      render: (id: string) => (
+        // eslint-disable-next-line @elastic/eui/require-href-for-link -- opens the panel: renders a <button>
+        <EuiLink onClick={() => setSelected(id)} title={id}>
+          {short(id)}
+        </EuiLink>
+      ),
+    },
+    { field: 'start', name: 'Start', width: '180px', sortable: true, render: fmtTime },
+    {
+      field: 'duration_ms',
+      name: 'Duration',
+      width: '100px',
+      sortable: true,
+      render: fmtDuration,
+    },
+    { field: 'searches', name: 'Searches', width: '90px', sortable: true },
+    {
+      field: 'actions',
+      name: 'Events',
+      render: (a: Record<string, number>) => <ActionBadges actions={a} of="this session" />,
+    },
+  ];
+
+  return (
+    <>
+      <EuiFlexGroup wrap>
+        <EuiFlexItem grow={false}>
+          <EuiSelect
+            aria-label="Searches per session"
+            value={minSearches}
+            options={MIN_SEARCHES}
+            onChange={(e) => {
+              setMinSearches(e.target.value);
+              first();
+            }}
+          />
+        </EuiFlexItem>
+        <EuiFlexItem grow={false}>
+          <EuiSelect
+            aria-label="Sessions with this event"
+            value={event}
+            options={[
+              { value: '', text: 'Any event' },
+              ...actions.map((a) => ({ value: a, text: `Has ${a}` })),
+            ]}
+            onChange={(e) => {
+              setEvent(e.target.value);
+              first();
+            }}
+          />
+        </EuiFlexItem>
+        <EuiFlexItem>
+          <EuiSuperDatePicker
+            start={range.start}
+            end={range.end}
+            onTimeChange={({ start, end }) => {
+              setRange({ start, end });
+              first();
+            }}
+            onRefresh={load}
+            isLoading={loading}
+          />
+        </EuiFlexItem>
+      </EuiFlexGroup>
+      <EuiSpacer />
+      {error && <EuiCallOut color="danger" title={error} />}
+      {data?.truncated && (
+        <EuiCallOut
+          size="s"
+          color="warning"
+          title="Only the newest 5000 sessions in this time range are listed and filtered: narrow the time range to see older ones."
+        />
+      )}
+      {data && (
+        <EuiFlexGroup>
+          <EuiFlexItem grow={false}>
+            <EuiStat title={data.total} description="Sessions" titleSize="s" />
+          </EuiFlexItem>
+          {(
+            [
+              ['Min duration', data.min_duration_ms],
+              ['Median duration', data.median_duration_ms],
+              ['Max duration', data.max_duration_ms],
+            ] as const
+          ).map(([label, ms]) => (
+            <EuiFlexItem grow={false} key={label}>
+              <EuiStat
+                title={ms == null ? '—' : fmtDuration(ms)}
+                description={label}
+                titleSize="s"
+              />
+            </EuiFlexItem>
+          ))}
+          <EuiFlexItem grow={false}>
+            <EuiStat
+              title={dash(data.median_searches)}
+              description="Median searches"
+              titleSize="s"
+            />
+          </EuiFlexItem>
+        </EuiFlexGroup>
+      )}
+      <EuiSpacer />
+      <EuiBasicTable
+        tableCaption="Sessions recorded by UBI"
+        items={data?.sessions ?? []}
+        columns={columns}
+        loading={loading}
+        noItemsMessage={
+          loading
+            ? 'Loading…'
+            : 'No sessions for these filters (UBI session_id is optional: an application may not send it)'
+        }
+        pagination={{
+          pageIndex: page.index,
+          pageSize: page.size,
+          totalItemCount: data?.total ?? 0,
+          pageSizeOptions: [...PAGE_SIZES],
+        }}
+        sorting={{ sort }}
+        onChange={({ page: p, sort: s }: Criteria<SessionRow>) => {
+          if (s && (s.field !== sort.field || s.direction !== sort.direction)) {
+            setSort({ field: s.field as SessionSort, direction: s.direction });
+            setPage((old) => ({ ...old, index: 0 }));
+          } else if (p) setPage({ index: p.index, size: p.size });
+        }}
+      />
+      {selected && (
+        <SessionFlyout
+          key={selected}
+          http={http}
+          id={selected}
+          onClose={() => setSelected(null)}
+          onOpenSearch={onOpenSearch}
+        />
+      )}
+    </>
+  );
+}
+
+function SessionFlyout({
+  http,
+  id,
+  onClose,
+  onOpenSearch,
+}: {
+  http: HttpStart;
+  id: string;
+  onClose: () => void;
+  onOpenSearch: (queryId: string) => void;
+}) {
+  const [d, setD] = useState<SessionDetailResponse | null>(null);
+  const searchLink = (n?: number | null) => {
+    const s = n == null ? undefined : d?.searches[n - 1];
+    return s ? (
+      // eslint-disable-next-line @elastic/eui/require-href-for-link -- opens the search's panel: renders a <button>
+      <EuiLink onClick={() => onOpenSearch(s.query_id)} title="Open this search">
+        {n}
+      </EuiLink>
+    ) : (
+      dash(n)
+    );
+  };
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => {
+    http
+      .get<SessionDetailResponse>(`${API_BASE}/sessions/${encodeURIComponent(id)}`)
+      .then(setD)
+      .catch((e) => setError(httpErrorMessage(e)));
+  }, [http, id]);
+
+  const timelineColumns: Array<EuiBasicTableColumn<TimelineItem>> = [
+    {
+      name: 'Time',
+      render: (t: TimelineItem) => (
+        <span title={t.proxy_time ? 'Time of its search: the click time was not recorded' : ''}>
+          {fmtTime(t.timestamp)}
+          {t.proxy_time ? ' *' : ''}
+        </span>
+      ),
+    },
+    {
+      name: 'Event',
+      render: (t: TimelineItem) => {
+        const s = t.action === 'search' && t.search ? d?.searches[t.search - 1] : undefined;
+        return s ? (
+          <EuiBadge
+            color="primary"
+            onClick={() => onOpenSearch(s.query_id)}
+            onClickAriaLabel={`Open search ${t.search}`}
+          >
+            search
+          </EuiBadge>
+        ) : (
+          <ActionBadges actions={{ [t.action]: 1 }} of="this session" />
+        );
+      },
+    },
+    {
+      name: 'Product / query',
+      render: (t: TimelineItem) =>
+        t.action === 'search' && t.search ? (
+          d?.searches[t.search - 1]?.user_query || <i>(empty)</i>
+        ) : (
+          <span title={t.object_id}>{short(t.object_id)}</span>
+        ),
+    },
+    { field: 'search', name: 'Search #', render: searchLink },
+  ];
+
+  return (
+    <EuiFlyout onClose={onClose} size="l" ownFocus aria-labelledby="ubiSessionFlyoutTitle">
+      <EuiFlyoutHeader hasBorder>
+        <EuiTitle size="s">
+          <h2 id="ubiSessionFlyoutTitle">Session</h2>
+        </EuiTitle>
+        <EuiText size="xs" color="subdued">
+          {id}
+        </EuiText>
+      </EuiFlyoutHeader>
+      <EuiFlyoutBody>
+        {error && <EuiCallOut color="danger" title={error} />}
+        {d && (
+          <>
+            {d.truncated && (
+              <EuiCallOut
+                size="s"
+                color="warning"
+                title="This session has more than 5000 searches or events: only the first are shown."
+              />
+            )}
+            <EuiFlexGroup>
+              <EuiFlexItem grow={false}>
+                <EuiStat title={d.searches.length} description="Searches" titleSize="s" />
+              </EuiFlexItem>
+              <EuiFlexItem grow={false}>
+                <EuiStat
+                  title={d.distinct_returned}
+                  description="Distinct products returned"
+                  titleSize="s"
+                />
+              </EuiFlexItem>
+              <EuiFlexItem grow={false}>
+                <EuiStat title={d.purchases.length} description="Purchases" titleSize="s" />
+              </EuiFlexItem>
+              <EuiFlexItem grow={false}>
+                <EuiStat
+                  title={d.purchases.filter((p) => p.first_returned != null).length}
+                  description="Purchases returned by an earlier search"
+                  titleSize="s"
+                />
+              </EuiFlexItem>
+            </EuiFlexGroup>
+            <EuiSpacer />
+            <EuiTitle size="xs">
+              <h3>
+                Timeline{' '}
+                {d.timeline.some((t) => t.proxy_time) && (
+                  <EuiBadge color="hollow">* time of its search</EuiBadge>
+                )}
+              </h3>
+            </EuiTitle>
+            <EuiBasicTable
+              tableCaption="Timeline of this session"
+              items={d.timeline}
+              columns={timelineColumns}
+            />
+          </>
+        )}
+      </EuiFlyoutBody>
+    </EuiFlyout>
+  );
+}

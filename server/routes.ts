@@ -36,6 +36,7 @@ import {
   ltrRescoreOf,
   mean,
   meanReciprocalRank,
+  median,
   ndcg,
   SearchDetailResponse,
   SearchFilters,
@@ -54,6 +55,12 @@ import {
   validateIndices,
   validateJudgeSettings,
   validateSegmentSettings,
+  SessionDetailResponse,
+  SessionEvent,
+  sessionJourney,
+  SessionListResponse,
+  SessionQueryDoc,
+  SessionRow,
 } from '../common';
 
 const ORDINAL = 'event_attributes.position.ordinal';
@@ -247,6 +254,8 @@ const segmentSchema = schema.oneOf(
   [schema.literal(''), schema.literal('head'), schema.literal('torso'), schema.literal('tail')],
   { defaultValue: '' }
 );
+
+const eventSchema = schema.string({ defaultValue: '', maxLength: 200 });
 
 interface FrequencyAggs {
   aggregations?: {
@@ -497,6 +506,109 @@ export function defineRoutes(router: IRouter) {
     }
   );
 
+  // the action names of events tied to a search: the options of the list's event filter
+  router.get(
+    {
+      path: `${API_BASE}/events/actions`,
+      validate: { query: schema.object({ linked: schema.boolean({ defaultValue: true }) }) },
+    },
+    async (context, request, response) => {
+      const os: OpenSearchClient = context.core.opensearch.client.asCurrentUser;
+      try {
+        const { body }: { body: { aggregations: { a: { buckets: Array<{ key: string }> } } } } =
+          await os.search({
+            index: (await readIndices(os)).events,
+            body: {
+              size: 0,
+              // for the search list only actions tied to a search: others can never match
+              query: request.query.linked ? { exists: { field: 'query_id' } } : { match_all: {} },
+              aggs: { a: { terms: { field: 'action_name', size: 200 } } },
+            },
+          });
+        return response.ok({ body: body.aggregations.a.buckets.map((b) => b.key).sort() });
+      } catch (e) {
+        return response.customError({ statusCode: statusOf(e), body: { message: messageOf(e) } });
+      }
+    }
+  );
+
+  router.get(
+    {
+      path: `${API_BASE}/sessions`,
+      validate: {
+        query: schema.object({
+          from: schema.string({ defaultValue: 'now-30d' }),
+          to: schema.string({ defaultValue: 'now' }),
+          min_searches: schema.number({ defaultValue: 0, min: 0, max: 1000 }),
+          event: eventSchema,
+          sort: schema.oneOf(
+            [schema.literal('start'), schema.literal('duration_ms'), schema.literal('searches')],
+            { defaultValue: 'start' }
+          ),
+          direction: schema.oneOf([schema.literal('asc'), schema.literal('desc')], {
+            defaultValue: 'desc',
+          }),
+          page: schema.number({ defaultValue: 0, min: 0 }),
+          size: schema.number({ defaultValue: 50, min: 1, max: 500 }),
+        }),
+      },
+    },
+    async (context, request, response) => {
+      const os: OpenSearchClient = context.core.opensearch.client.asCurrentUser;
+      try {
+        const { page, size, sort, direction, ...f } = request.query;
+        const { sessions, truncated } = await listSessions(os, await readIndices(os), f);
+        const key = (s: SessionRow) => (sort === 'start' ? Date.parse(s.start) : s[sort]);
+        sessions.sort((a, b) => (direction === 'asc' ? 1 : -1) * (key(a) - key(b)));
+        const durations = sessions.map((s) => s.duration_ms);
+        const result: SessionListResponse = {
+          total: sessions.length,
+          truncated,
+          min_duration_ms: durations.length ? Math.min(...durations) : null,
+          median_duration_ms: median(durations),
+          max_duration_ms: durations.length ? Math.max(...durations) : null,
+          median_searches: median(sessions.map((s) => s.searches)),
+          sessions: sessions.slice(page * size, (page + 1) * size),
+        };
+        return response.ok({ body: result });
+      } catch (e) {
+        return response.customError({ statusCode: statusOf(e), body: { message: messageOf(e) } });
+      }
+    }
+  );
+
+  router.get(
+    {
+      path: `${API_BASE}/sessions/{id}`,
+      validate: { params: schema.object({ id: schema.string() }) },
+    },
+    async (context, request, response) => {
+      const os: OpenSearchClient = context.core.opensearch.client.asCurrentUser;
+      try {
+        const ix = await readIndices(os);
+        const body = {
+          size: SESSION_DOCS,
+          track_total_hits: true,
+          sort: [{ timestamp: 'asc' }],
+          query: { term: { session_id: request.params.id } },
+        };
+        const queries = await searchHits<SessionQueryDoc>(os, ix.queries, body);
+        const events = await searchHits<SessionEvent>(os, ix.events, body);
+        const result: SessionDetailResponse = {
+          session_id: request.params.id,
+          truncated: queries.total.value > SESSION_DOCS || events.total.value > SESSION_DOCS,
+          ...sessionJourney(
+            queries.hits.map((h) => h._source),
+            events.hits.map((h) => h._source)
+          ),
+        };
+        return response.ok({ body: result });
+      } catch (e) {
+        return response.customError({ statusCode: statusOf(e), body: { message: messageOf(e) } });
+      }
+    }
+  );
+
   // how many queries were searched how often, over a time range: the input for query segments
   router.get(
     {
@@ -531,6 +643,7 @@ export function defineRoutes(router: IRouter) {
           from: schema.string({ defaultValue: 'now-30d' }),
           to: schema.string({ defaultValue: 'now' }),
           segment: segmentSchema,
+          event: eventSchema,
           page: schema.number({ defaultValue: 0, min: 0 }),
           size: schema.number({ defaultValue: 50, min: 1, max: 500 }),
         }),
@@ -627,6 +740,7 @@ export function defineRoutes(router: IRouter) {
     from: schema.string({ defaultValue: 'now-30d' }),
     to: schema.string({ defaultValue: 'now' }),
     segment: segmentSchema,
+    event: eventSchema,
   };
 
   router.get(
@@ -724,6 +838,201 @@ async function queryFrequencies(os: OpenSearchClient, ix: Indices, from: string,
   };
 }
 
+// shortcut: the event filter passes at most this many search ids (OpenSearch's default
+// index.max_terms_count); past it the list asks for a shorter time range. Upgrade to a
+// denormalized per-search action list on ubi_queries if that limit gets in the way.
+const MAX_EVENT_SEARCHES = 65536;
+
+interface QueryIdAggs {
+  aggregations: {
+    ids: { buckets: Array<{ key: { id: string } }>; after_key?: Record<string, string> };
+  };
+}
+
+/** query_ids of the searches with an event of this action (events can't precede their search). */
+async function queryIdsWithEvent(os: OpenSearchClient, ix: Indices, action: string, from: string) {
+  const ids: string[] = [];
+  let after: Record<string, string> | undefined;
+  do {
+    const { body }: { body: QueryIdAggs } = await os.search({
+      index: ix.events,
+      body: {
+        size: 0,
+        query: {
+          bool: {
+            filter: [{ term: { action_name: action } }, { range: { timestamp: { gte: from } } }],
+          },
+        },
+        aggs: {
+          ids: {
+            composite: {
+              size: 10000,
+              sources: [{ id: { terms: { field: 'query_id' } } }],
+              ...(after ? { after } : {}),
+            },
+          },
+        },
+      },
+    });
+    const { buckets, after_key: next } = body.aggregations.ids;
+    for (const b of buckets) ids.push(b.key.id);
+    if (ids.length > MAX_EVENT_SEARCHES)
+      throw Object.assign(
+        new Error(
+          `more than ${MAX_EVENT_SEARCHES} searches have a ${action} event: shorten the time range`
+        ),
+        { statusCode: 400 }
+      );
+    after = buckets.length ? next : undefined;
+  } while (after);
+  return ids;
+}
+
+// shortcut: the session list considers the newest MAX_SESSIONS sessions in the time range;
+// narrow the range to reach older ones. A session's detail reads at most SESSION_DOCS searches
+// and SESSION_DOCS events.
+const MAX_SESSIONS = 5000;
+const SESSION_DOCS = 5000;
+// sessions whose numbers one request computes: with up to 50 action buckets each, it stays under
+// OpenSearch's default search.max_buckets (65535)
+const SESSION_BATCH = 1000;
+
+interface SessionPickAggs {
+  aggregations?: { s: { sum_other_doc_count: number; buckets: Array<{ key: string }> } };
+}
+
+interface SessionAggs {
+  aggregations?: {
+    s: {
+      buckets: Array<{
+        key: string;
+        first: { value_as_string: string };
+        last: { value_as_string: string };
+        searches: { doc_count: number };
+        actions: { buckets: Array<{ key: string; doc_count: number }> };
+      }>;
+    };
+  };
+}
+
+interface SessionIdAggs {
+  aggregations: {
+    ids: {
+      buckets: Array<{ key: { id: string }; doc_count: number }>;
+      after_key?: Record<string, string>;
+    };
+  };
+}
+
+/** session_ids with at least `min` docs matching `query` in the index; exact, by paging. */
+async function sessionsWith(os: OpenSearchClient, index: string, query: object, min: number) {
+  const ids: string[] = [];
+  let after: Record<string, string> | undefined;
+  do {
+    const { body }: { body: SessionIdAggs } = await os.search({
+      index,
+      body: {
+        size: 0,
+        query,
+        aggs: {
+          ids: {
+            composite: {
+              size: 10000,
+              sources: [{ id: { terms: { field: 'session_id' } } }],
+              ...(after ? { after } : {}),
+            },
+          },
+        },
+      },
+    });
+    const { buckets, after_key: next } = body.aggregations.ids;
+    for (const b of buckets) if (b.doc_count >= min) ids.push(b.key.id);
+    if (ids.length > MAX_EVENT_SEARCHES)
+      throw Object.assign(
+        new Error(`more than ${MAX_EVENT_SEARCHES} sessions match: shorten the time range`),
+        { statusCode: 400 }
+      );
+    after = buckets.length ? next : undefined;
+  } while (after);
+  return ids;
+}
+
+/** Sessions with activity in the time range, newest first, from queries and events together. */
+async function listSessions(
+  os: OpenSearchClient,
+  ix: Indices,
+  f: { from: string; to: string; min_searches: number; event: string }
+) {
+  const inRange = { range: { timestamp: { gte: f.from, lte: f.to } } };
+  // filters pick their sessions over the whole range first, so the newest-sessions cap below
+  // only limits how many matching sessions are listed, not which ones are found
+  const filter: object[] = [inRange];
+  for (const ids of [
+    f.min_searches > 0 ? await sessionsWith(os, ix.queries, inRange, f.min_searches) : null,
+    f.event
+      ? await sessionsWith(
+          os,
+          ix.events,
+          { bool: { filter: [inRange, { term: { action_name: f.event } }] } },
+          1
+        )
+      : null,
+  ])
+    if (ids) filter.push({ terms: { session_id: ids } });
+  // pass 1 picks the newest sessions; their numbers come from pass 2, because a terms
+  // aggregation's per-shard candidates can miss part of a session's docs
+  const index = `${ix.queries},${ix.events}`;
+  const { body: picked }: { body: SessionPickAggs } = await os.search({
+    index,
+    body: {
+      size: 0,
+      query: { bool: { filter } },
+      aggs: {
+        s: {
+          terms: { field: 'session_id', size: MAX_SESSIONS, order: { last: 'desc' } },
+          aggs: { last: { max: { field: 'timestamp' } } },
+        },
+      },
+    },
+  });
+  const ids = (picked.aggregations?.s.buckets ?? []).map((b) => b.key);
+  const sessions: SessionRow[] = [];
+  for (let i = 0; i < ids.length; i += SESSION_BATCH) {
+    const batch = ids.slice(i, i + SESSION_BATCH);
+    const { body }: { body: SessionAggs } = await os.search({
+      index,
+      body: {
+        size: 0,
+        query: { bool: { filter: [inRange, { terms: { session_id: batch } }] } },
+        aggs: {
+          s: {
+            // every shard returns every listed session: the numbers are exact
+            terms: { field: 'session_id', size: batch.length, shard_size: batch.length },
+            aggs: {
+              first: { min: { field: 'timestamp' } },
+              last: { max: { field: 'timestamp' } },
+              // query docs have no action_name: searches count from the queries index, so
+              // installations that log no "search" event still get them
+              searches: { filter: { bool: { must_not: { exists: { field: 'action_name' } } } } },
+              actions: { terms: { field: 'action_name', size: 50 } },
+            },
+          },
+        },
+      },
+    });
+    for (const b of body.aggregations?.s.buckets ?? [])
+      sessions.push({
+        session_id: b.key,
+        start: b.first.value_as_string,
+        end: b.last.value_as_string,
+        duration_ms: Date.parse(b.last.value_as_string) - Date.parse(b.first.value_as_string),
+        searches: b.searches.doc_count,
+        actions: Object.fromEntries(b.actions.buckets.map((a) => [a.key, a.doc_count])),
+      });
+  }
+  return { sessions, truncated: (picked.aggregations?.s.sum_other_doc_count ?? 0) > 0 };
+}
+
 /** The segment of each query over the filters' time range, and the query clause for a segment. */
 async function segmentLookup(os: OpenSearchClient, ix: Indices, f: SearchFilters) {
   const { byQuery, counts } = await queryFrequencies(os, ix, f.from, f.to);
@@ -736,6 +1045,8 @@ async function segmentLookup(os: OpenSearchClient, ix: Indices, f: SearchFilters
   if (f.segment === 'tail')
     mustNot.push({ terms: { user_query: [...inSegment('head'), ...inSegment('torso')] } });
   else if (f.segment) filter.push({ terms: { user_query: inSegment(f.segment) } });
+  if (f.event)
+    filter.push({ terms: { query_id: await queryIdsWithEvent(os, ix, f.event, f.from) } });
   return { of, query: { bool: { filter, must_not: mustNot } } };
 }
 
