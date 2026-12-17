@@ -368,7 +368,11 @@ export function defineRoutes(router: IRouter) {
       path: `${API_BASE}/settings`,
       validate: {
         body: schema.object({
-          features: schema.object({ diversity: schema.boolean(), journeys: schema.boolean() }),
+          features: schema.object({
+            diversity: schema.boolean(),
+            journeys: schema.boolean(),
+            attribution: schema.boolean(),
+          }),
           general: schema.object({
             default_range: schema.string({ maxLength: 20 }),
             // literals spelled out: schema.oneOf needs a tuple; validateGeneralSettings checks PAGE_SIZES too

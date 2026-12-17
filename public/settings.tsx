@@ -271,6 +271,12 @@ function FeaturesTab({
           {box('journeys', 'Journeys', features.journeys, (journeys) =>
             set({ ...features, journeys })
           )}
+          {box(
+            'attribution',
+            'Attribution (preview, fictional data)',
+            features.attribution,
+            (attribution) => set({ ...features, attribution })
+          )}
         </>
       </EuiFormRow>
     </>

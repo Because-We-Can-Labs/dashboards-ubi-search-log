@@ -473,9 +473,14 @@ export interface LtrResponse {
 export interface FeatureSettings {
   diversity: boolean;
   journeys: boolean;
+  attribution: boolean;
 }
 
-export const DEFAULT_FEATURE_SETTINGS: FeatureSettings = { diversity: false, journeys: true };
+export const DEFAULT_FEATURE_SETTINGS: FeatureSettings = {
+  diversity: false,
+  journeys: true,
+  attribution: false, // a preview on fictional data until an attribution index exists (ADR 0011)
+};
 
 export interface Settings {
   features: FeatureSettings;

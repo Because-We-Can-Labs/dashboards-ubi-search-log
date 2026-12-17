@@ -71,6 +71,7 @@ import { ActionBadges } from './badges';
 import { SessionsView } from './sessions';
 import { DiversityView } from './diversity';
 import { JourneysView } from './journeys';
+import { AttributionView } from './attribution';
 
 /** OUI has no robot icon: a small one for the judge button. */
 const RobotIcon = (props: SVGProps<SVGSVGElement>) => (
@@ -415,15 +416,16 @@ function SearchFlyout({
 /**
  * What is open, kept in the URL so it can be linked: ?search=<query_id> (a search's panel),
  * ?view=sessions (the Sessions tab), ?view=sessions&session=<session_id> (a session's panel) and
- * ?view=diversity or ?view=journeys (those tabs).
+ * ?view=diversity, ?view=journeys or ?view=attribution (those tabs).
  */
-const VIEWS = ['searches', 'sessions', 'diversity', 'journeys'] as const;
+const VIEWS = ['searches', 'sessions', 'diversity', 'journeys', 'attribution'] as const;
 type View = (typeof VIEWS)[number];
 const VIEW_NAMES: Record<View, string> = {
   searches: 'Searches',
   sessions: 'Sessions',
   diversity: 'Diversity',
   journeys: 'Journeys',
+  attribution: 'Attribution',
 };
 
 const urlState = (search: string) => {
@@ -466,7 +468,7 @@ function App({
   const [ready, setReady] = useState(false); // list loads once the saved defaults are applied
   const [judgeOn, setJudgeOn] = useState(false);
   const [features, setFeatures] = useState(DEFAULT_FEATURE_SETTINGS);
-  const shown = VIEWS.filter((v) => (v !== 'diversity' && v !== 'journeys' ? true : features[v]));
+  const shown = VIEWS.filter((v) => (v === 'searches' || v === 'sessions' ? true : features[v]));
   const [judging, setJudging] = useState(false);
 
   const applyGeneral = (g: GeneralSettings) => {
@@ -702,6 +704,8 @@ function App({
               title={`The ${VIEW_NAMES[view]} tab is turned off: turn it on in Settings → Features.`}
             />
           )
+        ) : view === 'attribution' ? (
+          <AttributionView />
         ) : view === 'journeys' ? (
           <JourneysView http={http} defaultRange={defaultRange} onOpenSession={setSession} />
         ) : view === 'diversity' ? (
