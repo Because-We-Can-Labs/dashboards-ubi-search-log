@@ -54,7 +54,7 @@ describe('JudgeModal', () => {
     expect(limits()).toEqual([10]);
   });
 
-  it('lists each batch as query, document and judgment', async () => {
+  it('lists each batch as query, document and judgement', async () => {
     setup([
       run({
         judged: 1,

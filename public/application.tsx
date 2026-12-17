@@ -39,6 +39,7 @@ import {
 } from '@elastic/eui';
 import {
   AppMountParameters,
+  ChromeStart,
   CoreStart,
   HttpStart,
   NotificationsStart,
@@ -47,6 +48,8 @@ import {
 import { SettingsModal } from './settings';
 import {
   API_BASE,
+  CollectionsResponse,
+  DEFAULT_FEATURE_SETTINGS,
   DEFAULT_GENERAL_SETTINGS,
   GeneralSettings,
   JUDGE_SCALES,
@@ -64,8 +67,11 @@ import {
 import { httpErrorMessage } from './http_error';
 import { JudgeModal } from './judge_modal';
 import { LtrNote, ltrColumns, useLtr } from './ltr_explanation';
+import { appLink, searchUrl } from './links';
 import { ActionBadges } from './badges';
 import { SessionsView } from './sessions';
+import { DiversityView } from './diversity';
+import { JourneysView } from './journeys';
 
 /** OUI has no robot icon: a small one for the judge button. */
 const RobotIcon = (props: SVGProps<SVGSVGElement>) => (
@@ -94,10 +100,10 @@ const ABOUT = {
     'Reciprocal rank: 1 divided by the rank of the topmost click (rank 1 gives 1.0, rank 4 gives 0.25). ' +
     'Its average over searches is MRR.',
   ndcg:
-    'Normalized discounted cumulative gain: the gain of the order shown divided by the gain of the same ' +
+    'Normalised discounted cumulative gain: the gain of the order shown divided by the gain of the same ' +
     'results in their ideal order. Labels come from ubi_judgments; results without one add no gain.',
   ndcgEmpty:
-    'No result of this search has a positive relevance label, so there is nothing to normalize against.',
+    'No result of this search has a positive relevance label, so there is nothing to normalise against.',
 };
 
 /** Hover text for a value that cannot be computed. */
@@ -111,7 +117,7 @@ function Empty({ why }: { why: string }) {
   );
 }
 
-/** A [0, 1] metric as a colored dot and value; the tooltip names its level and the metric. */
+/** A [0, 1] metric as a coloured dot and value; the tooltip names its level and the metric. */
 function Metric({
   value,
   about,
@@ -347,7 +353,7 @@ function SearchFlyout({
                     field: 'judgment',
                     name: head(
                       'Relevance',
-                      "Judgment for this query and result, 0-3, yours or the LLM judge's. Hover a value for its meaning."
+                      "Judgement for this query and result, 0-3, yours or the LLM judge's. Hover a value for its meaning."
                     ),
                     width: '100px',
                     render: (j: JudgmentInfo | null) => <Grade j={j} />,
@@ -409,29 +415,41 @@ function SearchFlyout({
 
 /**
  * What is open, kept in the URL so it can be linked: ?search=<query_id> (a search's panel),
- * ?view=sessions (the Sessions tab) and ?view=sessions&session=<session_id> (a session's panel).
+ * ?view=sessions (the Sessions tab), ?view=sessions&session=<session_id> (a session's panel) and
+ * ?view=diversity or ?view=journeys (those tabs).
  */
+const VIEWS = ['searches', 'sessions', 'diversity', 'journeys'] as const;
+type View = (typeof VIEWS)[number];
+const VIEW_NAMES: Record<View, string> = {
+  searches: 'Searches',
+  sessions: 'Sessions',
+  diversity: 'Diversity',
+  journeys: 'Journeys',
+};
+
 const urlState = (search: string) => {
   const p = new URLSearchParams(search);
   const session = p.get('session');
   return {
     search: p.get('search'),
     session,
-    view: session || p.get('view') === 'sessions' ? ('sessions' as const) : ('searches' as const),
+    view: (session ? 'sessions' : (VIEWS.find((v) => v === p.get('view')) ?? 'searches')) as View,
   };
 };
-const urlOf = (view: 'searches' | 'sessions', session?: string | null) =>
+const urlOf = (view: View, session?: string | null) =>
   view === 'searches'
     ? ''
-    : `?view=sessions${session ? `&session=${encodeURIComponent(session)}` : ''}`;
+    : `?view=${view}${session ? `&session=${encodeURIComponent(session)}` : ''}`;
 
 function App({
   http,
   notifications,
+  chrome,
   history,
 }: {
   http: HttpStart;
   notifications: NotificationsStart;
+  chrome: ChromeStart;
   history: ScopedHistory;
 }) {
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -448,6 +466,8 @@ function App({
   const [cutoff, setCutoff] = useState(DEFAULT_GENERAL_SETTINGS.ndcg_cutoff);
   const [ready, setReady] = useState(false); // list loads once the saved defaults are applied
   const [judgeOn, setJudgeOn] = useState(false);
+  const [features, setFeatures] = useState(DEFAULT_FEATURE_SETTINGS);
+  const shown = VIEWS.filter((v) => (v !== 'diversity' && v !== 'journeys' ? true : features[v]));
   const [judging, setJudging] = useState(false);
 
   const applyGeneral = (g: GeneralSettings) => {
@@ -457,12 +477,21 @@ function App({
     setCutoff(g.ndcg_cutoff);
   };
 
+  const [collections, setCollections] = useState<CollectionsResponse | null>(null);
+  useEffect(() => {
+    http
+      .get<CollectionsResponse>(`${API_BASE}/collections`)
+      .then(setCollections)
+      .catch(() => {}); // no switcher without saved collections
+  }, [http, settingsOpen]); // saving settings may add one
+
   useEffect(() => {
     http
       .get<SettingsResponse>(`${API_BASE}/settings`)
       .then((r) => {
         applyGeneral(r.general);
         setJudgeOn(r.judge.enabled);
+        setFeatures(r.features);
       })
       .catch(() => {}) // unreadable settings: keep the built-in defaults
       .finally(() => setReady(true));
@@ -477,7 +506,22 @@ function App({
   const [url, setUrl] = useState(urlState(history.location.search));
   useEffect(() => history.listen((loc) => setUrl(urlState(loc.search))), [history]);
   const { view, search: selected, session } = url;
-  const setView = (v: 'searches' | 'sessions') => history.push({ search: urlOf(v) });
+  useEffect(
+    () =>
+      chrome.setBreadcrumbs([
+        {
+          text: PLUGIN_NAME,
+          href: history.createHref({ pathname: '/' }),
+          onClick: (e) => {
+            e.preventDefault();
+            history.push({ search: '' });
+          },
+        },
+        { text: VIEW_NAMES[view] },
+      ]),
+    [chrome, history, view]
+  );
+  const setView = (v: View) => history.push({ search: urlOf(v) });
   const setSelected = (id: string | null) =>
     history.push({ search: id ? `?search=${encodeURIComponent(id)}` : '' });
   const setSession = (id: string | null) => history.push({ search: urlOf('sessions', id) });
@@ -523,8 +567,9 @@ function App({
       field: 'user_query',
       name: 'Query',
       render: (v: string, r: SearchRow) => (
-        // eslint-disable-next-line @elastic/eui/require-href-for-link -- an action (opens the panel / filters), not a navigation: renders a <button>
-        <EuiLink onClick={() => setSelected(r.query_id)}>{v || <i>(empty)</i>}</EuiLink>
+        <EuiLink {...appLink(searchUrl(r.query_id), () => setSelected(r.query_id))}>
+          {v || <i>(empty)</i>}
+        </EuiLink>
       ),
     },
     {
@@ -597,7 +642,7 @@ function App({
     },
     {
       field: 'judged',
-      name: head('Judged', 'Results that have a judgment. nDCG treats the rest as irrelevant.'),
+      name: head('Judged', 'Results that have a judgement. nDCG treats the rest as irrelevant.'),
       width: '80px',
       render: (n: number, r: SearchRow) => (r.results ? `${n}/${r.results}` : '—'),
     },
@@ -638,24 +683,32 @@ function App({
           </EuiFlexItem>
           <EuiFlexItem grow={false}>
             <EuiFlexGroup gutterSize="s" alignItems="center" responsive={false}>
-              <EuiFlexItem grow={false}>
-                <EuiToolTip
-                  content={
-                    judgeOn
-                      ? 'Grade results that have no judgment with the LLM judge'
-                      : 'The LLM judge is off: turn it on in Settings → LLM-as-judge'
-                  }
-                >
-                  <EuiButton
-                    size="s"
-                    iconType={RobotIcon}
-                    isDisabled={!judgeOn}
-                    onClick={() => setJudging(true)}
-                  >
-                    Judge unjudged results
-                  </EuiButton>
-                </EuiToolTip>
-              </EuiFlexItem>
+              {collections && collections.names.length > 0 && (
+                <EuiFlexItem grow={false} style={{ minWidth: 220 }}>
+                  <EuiSelect
+                    compressed
+                    prepend="Collection"
+                    aria-label="Collection: the set of indices this page reads"
+                    value={collections.active}
+                    options={[
+                      ...(collections.names.includes(collections.active)
+                        ? []
+                        : [{ value: collections.active, text: '(unsaved indices)' }]),
+                      ...collections.names.map((n) => ({ value: n, text: n })),
+                    ]}
+                    onChange={(e) =>
+                      http
+                        .post(`${API_BASE}/collections/${encodeURIComponent(e.target.value)}/use`)
+                        .then(() => window.location.reload()) // every tab reads the new indices
+                        .catch((err) =>
+                          notifications.toasts.addDanger(
+                            `Could not switch collection: ${httpErrorMessage(err)}`
+                          )
+                        )
+                    }
+                  />
+                </EuiFlexItem>
+              )}
               <EuiFlexItem grow={false}>
                 <EuiToolTip content="Settings">
                   <EuiButtonIcon
@@ -670,14 +723,25 @@ function App({
           </EuiFlexItem>
         </EuiFlexGroup>
         <EuiTabs>
-          {(['searches', 'sessions'] as const).map((v) => (
+          {shown.map((v) => (
             <EuiTab key={v} isSelected={view === v} onClick={() => setView(v)}>
-              {v === 'searches' ? 'Searches' : 'Sessions'}
+              {VIEW_NAMES[v]}
             </EuiTab>
           ))}
         </EuiTabs>
         <EuiSpacer />
-        {view === 'sessions' ? (
+        {!shown.includes(view) ? (
+          ready && ( // before the settings load, a tab may only look turned off
+            <EuiCallOut
+              size="s"
+              title={`The ${VIEW_NAMES[view]} tab is turned off: turn it on in Settings → Features.`}
+            />
+          )
+        ) : view === 'journeys' ? (
+          <JourneysView http={http} defaultRange={defaultRange} onOpenSession={setSession} />
+        ) : view === 'diversity' ? (
+          <DiversityView http={http} defaultRange={defaultRange} onOpenSession={setSession} />
+        ) : view === 'sessions' ? (
           <SessionsView
             http={http}
             defaultRange={defaultRange}
@@ -748,6 +812,23 @@ function App({
                   isLoading={loading}
                 />
               </EuiFlexItem>
+              <EuiFlexItem grow={false}>
+                <EuiToolTip
+                  content={
+                    judgeOn
+                      ? 'Grade results that have no judgement with the LLM judge'
+                      : 'The LLM judge is off: turn it on in Settings → LLM-as-judge'
+                  }
+                >
+                  <EuiButton
+                    iconType={RobotIcon}
+                    isDisabled={!judgeOn}
+                    onClick={() => setJudging(true)}
+                  >
+                    Judge unjudged results
+                  </EuiButton>
+                </EuiToolTip>
+              </EuiFlexItem>
             </EuiFlexGroup>
             <EuiSpacer />
             {error && <EuiCallOut color="danger" title={error} />}
@@ -811,6 +892,7 @@ function App({
             onClose={() => setSettingsOpen(false)}
             onSaved={(saved) => {
               applyGeneral(saved.general);
+              setFeatures(saved.features);
               setJudgeOn(saved.judge.enabled);
             }}
           />
@@ -840,9 +922,12 @@ function App({
 }
 
 export const renderApp = (
-  { http, notifications }: CoreStart,
+  { http, notifications, chrome }: CoreStart,
   { element, history }: AppMountParameters
 ) => {
-  ReactDOM.render(<App http={http} notifications={notifications} history={history} />, element);
+  ReactDOM.render(
+    <App http={http} notifications={notifications} chrome={chrome} history={history} />,
+    element
+  );
   return () => ReactDOM.unmountComponentAtNode(element);
 };

@@ -24,4 +24,4 @@ The grade is stored as given (`grade`, `scale`) and also mapped to 0–3 for nDC
 ## Consequences
 
 - Binary grades become 0 or 3, WANDS 0, 2 or 3: coarser than ESCI, and nDCG reflects that.
-- Changing the scale does not rewrite stored judgments; each keeps the scale it was made with.
+- Changing the scale does not rewrite stored judgements; each keeps the scale it was made with.

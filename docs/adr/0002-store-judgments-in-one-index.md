@@ -1,4 +1,4 @@
-# 2. Store query–document judgments in one index, one document per pair and source
+# 2. Store query–document judgements in one index, one document per pair and source
 
 Date: 2026-12-08
 Status: Accepted
@@ -8,17 +8,17 @@ Status: Accepted
 nDCG needs a relevance grade for each (query, document) pair the search returned. Grades come
 from two places:
 
-- **Your own judgments**, written to the index from outside the plugin, for example by human
+- **Your own judgements**, written to the index from outside the plugin, for example by human
   raters.
-- **An LLM judge**, run from the plugin on pairs that have no judgment yet.
+- **An LLM judge**, run from the plugin on pairs that have no judgement yet.
 
 The two need to be read together for every search on a page, and each must be replaceable
-without destroying the other: reloading your own judgments must never delete paid LLM grades.
+without destroying the other: reloading your own judgements must never delete paid LLM grades.
 
 ## Decision
 
 Both kinds live in one OpenSearch index, `ubi_judgments` by default (Settings → Indices →
-Judgments index, see ADR 8). One document per (`user_query`, `object_id`, `source`):
+Judgements index, see ADR 8). One document per (`user_query`, `object_id`, `source`):
 
 | Field | Manual | LLM |
 |---|---|---|
@@ -42,12 +42,12 @@ Judgments index, see ADR 8). One document per (`user_query`, `object_id`, `sourc
 
 ## Consequences
 
-- One `terms` query on `user_query` loads every judgment a page needs.
-- Judgments are keyed by query text, not by search: every search of the same query shares them.
+- One `terms` query on `user_query` loads every judgement a page needs.
+- Judgements are keyed by query text, not by search: every search of the same query shares them.
   Queries differing in case or spacing are different queries.
-- A judgment is not tied to a catalogue version; when a product changes, its old grades stay
+- A judgement is not tied to a catalogue version; when a product changes, its old grades stay
   until rejudged.
 - Lowering the Jev threshold later does not retry stored uncertain pairs; delete those
   documents to have them judged again.
-- Reads are capped at 10000 judgments per request. The judge refuses to run when that cap is
+- Reads are capped at 10000 judgements per request. The judge refuses to run when that cap is
   reached, since it could not tell judged pairs from unjudged ones and would pay for them again.

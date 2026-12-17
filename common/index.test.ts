@@ -28,6 +28,12 @@ import {
   validateIndices,
   validateJudgeSettings,
   validateSegmentSettings,
+  diversityReport,
+  DiversityStep,
+  discoveryReport,
+  journeyPath,
+  journeyReport,
+  RawJourney,
 } from '.';
 
 describe('validateGeneralSettings', () => {
@@ -190,7 +196,7 @@ describe('judging', () => {
 });
 
 describe('validateIndices', () => {
-  it('takes names and read patterns, one plain name for judgments', () => {
+  it('takes names and read patterns, one plain name for judgements', () => {
     expect(validateIndices(DEFAULT_INDICES)).toEqual([]);
     expect(
       validateIndices({
@@ -301,6 +307,19 @@ describe('sourceValue', () => {
 });
 
 describe('sessionJourney', () => {
+  it('shows what an event was about: its user_query, else its message', () => {
+    const at = '2019-01-01T00:00:01.000Z';
+    const { timeline } = sessionJourney(
+      [],
+      [
+        { action_name: 'search', timestamp: at, message: 'gol' },
+        { action_name: 'search', timestamp: at, message: 'gol', user_query: 'gold' },
+        { action_name: 'page_view', timestamp: at },
+      ]
+    );
+    expect(timeline.map((t) => t.text)).toEqual(['gol', 'gold', undefined]);
+  });
+
   const q = (id: string, ts: string, hits?: string[]) => ({
     query_id: id,
     timestamp: `2019-01-01T00:00:0${ts}.000Z`,
@@ -373,5 +392,254 @@ describe('median', () => {
     expect(median([])).toBeNull();
     expect(median([5, 1, 3])).toBe(3);
     expect(median([4, 1, 3, 2])).toBe(2.5);
+  });
+});
+
+describe('diversityReport', () => {
+  // A B C, then D E F (all new), then A B C again (nothing new, no overlap with D E F)
+  const back = [
+    { size: 3, new: 3, jaccard_prev: null },
+    { size: 3, new: 3, jaccard_prev: 0 },
+    { size: 3, new: 0, jaccard_prev: 0 },
+  ];
+  // A B, then A B C: partial overlap
+  const refine = [
+    { size: 2, new: 2, jaccard_prev: null },
+    { size: 3, new: 1, jaccard_prev: 2 / 3 },
+  ];
+
+  it('splits sessions by the event and scores later searches', () => {
+    const r = diversityReport(
+      [
+        { id: 'b', steps: back, has: true },
+        { id: 'r', steps: refine, has: false },
+      ],
+      'purchase'
+    );
+    expect(r.cohorts.map((c) => c.name)).toEqual([
+      '2+ searches, purchase',
+      '2+ searches, no purchase',
+      'All with 2+ searches',
+    ]);
+    const [buy, , all] = r.cohorts;
+    expect(buy).toMatchObject({ sessions: 1, median_distinct: 6, later_searches: 2 });
+    expect(buy.repeat_ratio).toBeCloseTo(1 / 3);
+    expect([buy.novelty, buy.all_new, buy.identical, buy.partial]).toEqual([0.5, 0.5, 0, 0]);
+    expect(all).toMatchObject({ sessions: 2, later_searches: 3, partial: 1 / 3 });
+    expect(r.positions.map((p) => [p.position, p.searches, p.examples])).toEqual([
+      ['2', 2, ['r']],
+      ['3', 1, ['b']],
+    ]);
+  });
+
+  it('marks a difference as real only when resampled sessions keep it', () => {
+    const same = { size: 4, new: 0, jaccard_prev: 1 }; // identical to the previous search
+    const fresh = { size: 4, new: 4, jaccard_prev: 0 };
+    const first = { size: 4, new: 4, jaccard_prev: null };
+    const many = (n: number, has: boolean, steps: DiversityStep[], tag = '') =>
+      Array.from({ length: n }, (_, i) => ({ id: `${tag}${has}${i}`, steps, has }));
+    const identical = (sessions: Parameters<typeof diversityReport>[0]) =>
+      diversityReport(sessions, 'purchase').differences.find((d) => d.metric === 'identical')!;
+    // every buying session repeats its search, no other one does
+    expect(
+      identical([...many(30, true, [first, same]), ...many(30, false, [first, fresh])]).real
+    ).toBe(true);
+    // both sides repeat in half their sessions
+    const half = (has: boolean) => [
+      ...many(15, has, [first, same]),
+      ...many(15, has, [first, fresh], 'f'),
+    ];
+    expect(identical([...half(true), ...half(false)]).real).toBe(false);
+  });
+
+  it('has only the overall cohort without an event', () => {
+    expect(
+      diversityReport([{ id: 'b', steps: back, has: false }], '').cohorts.map((c) => c.name)
+    ).toEqual(['All with 2+ searches']);
+  });
+});
+
+describe('discovery curve', () => {
+  it('averages distinct products seen over the sessions that reached each search', () => {
+    const long = [
+      { size: 2, new: 2, jaccard_prev: null },
+      { size: 2, new: 1, jaccard_prev: 0.5 },
+      { size: 2, new: 2, jaccard_prev: 0 },
+    ];
+    const short = long.slice(0, 2);
+    const sessions = [
+      ...Array.from({ length: 10 }, (_, i) => ({ id: `l${i}`, steps: long, has: false })),
+      ...Array.from({ length: 10 }, (_, i) => ({ id: `s${i}`, steps: short, has: false })),
+    ];
+    expect(
+      diversityReport(sessions, '').curve.map((p) => [p.search, p.sessions, p.distinct])
+    ).toEqual([
+      [1, 20, 2],
+      [2, 20, 3],
+      [3, 10, 5],
+    ]);
+  });
+});
+
+describe('discoveryReport', () => {
+  it('sorts each event by whether and where search first returned its product', () => {
+    const r = discoveryReport([
+      { before: 0, first: null, ms: null },
+      { before: 2, first: null, ms: null },
+      { before: 3, first: 1, ms: 60000 },
+      { before: 6, first: 6, ms: 1000 },
+    ]);
+    expect([r.events, r.no_search_before, r.not_returned, r.returned]).toEqual([4, 1, 1, 2]);
+    expect(r.first_search.find((b) => b.bucket === '5+')!.events).toBe(1);
+    expect(r.searches_after.map((b) => b.events)).toEqual([1, 0, 1, 0]);
+    expect(r.median_ms).toBe(30500);
+  });
+});
+
+describe('journeys', () => {
+  const j = (id: string, seq: Array<[string, number]>, extra: Partial<RawJourney> = {}) => ({
+    id,
+    start: 100,
+    tied: false,
+    proxy: false,
+    seq,
+    ex: {},
+    ...extra,
+  });
+  const opts = {
+    from: 0,
+    mode: 'exact' as const,
+    cohort: 'all' as const,
+    conversion: 'purchase',
+    min_searches: 0,
+    top: 20,
+  };
+
+  it('ends a path at its first conversion event, or with end', () => {
+    const seq: Array<[string, number]> = [
+      ['search', 1],
+      ['purchase', 1],
+      ['search', 1],
+      ['purchase', 1],
+    ];
+    expect(journeyPath(seq, 'exact', 'purchase')).toEqual(['search', 'purchase']);
+    expect(journeyPath(seq, 'exact')).toEqual(['search', 'purchase', 'search', 'purchase', 'end']);
+    expect(journeyPath([['search', 1]], 'exact', 'purchase')).toEqual(['search', 'end']);
+  });
+
+  it('splits sessions by the chosen conversion event', () => {
+    const raw = [
+      j('a', [
+        ['search', 1],
+        ['add_to_cart', 1],
+      ]),
+      j('b', [['search', 1]]),
+    ];
+    const ids = (cohort: 'with' | 'without', conversion: string) =>
+      journeyReport(raw, { ...opts, cohort, conversion }).paths.flatMap((p) => p.examples);
+    expect(ids('with', 'add_to_cart')).toEqual(['a']);
+    expect(ids('without', 'add_to_cart')).toEqual(['b']);
+    expect(ids('with', '')).toEqual([]); // no conversion chosen: nobody converted
+  });
+
+  it('compresses runs with counts, keeps search boundaries, and drops counts when abstract', () => {
+    const seq: Array<[string, number]> = [
+      ['search', 1],
+      ['search', 1],
+      ['click', 2],
+      ['search', 1],
+      ['click', 1],
+    ];
+    expect(journeyPath(seq, 'exact')).toEqual([
+      'search',
+      'search',
+      'click*2',
+      'search',
+      'click',
+      'end',
+    ]);
+    expect(journeyPath(seq, 'compressed')).toEqual([
+      'search*2',
+      'click*2',
+      'search',
+      'click',
+      'end',
+    ]);
+    expect(journeyPath(seq, 'abstract')).toEqual(['search', 'click', 'search', 'click', 'end']);
+    expect(
+      journeyPath(
+        [
+          ['search', 1],
+          ['click', 3],
+        ],
+        'abstract'
+      )
+    ).toEqual(
+      journeyPath(
+        [
+          ['search', 1],
+          ['click', 1],
+        ],
+        'abstract'
+      )
+    );
+  });
+
+  it('counts each session once, and all paths sum to the eligible sessions', () => {
+    const r = journeyReport(
+      [
+        j('a', [
+          ['search', 1],
+          ['click', 1],
+          ['purchase', 1],
+          ['purchase', 1],
+        ]),
+        j('b', [
+          ['search', 1],
+          ['click', 1],
+          ['purchase', 1],
+        ]),
+        j('c', [
+          ['search', 1],
+          ['search', 1],
+        ]),
+        j('d', [['search', 1]], { start: -5 }), // started before the range
+      ],
+      opts
+    );
+    expect(r.eligible).toBe(3);
+    expect(r.started_before).toBe(1);
+    expect(r.paths.map((p) => [p.path.join('>'), p.sessions, p.examples])).toEqual([
+      ['search>click>purchase', 2, ['a', 'b']],
+      ['search>search>end', 1, ['c']],
+    ]);
+    expect(r.paths.reduce((a, p) => a + p.sessions, 0)).toBe(r.eligible);
+  });
+
+  it('filters by minimum searches, and flags tie-broken order', () => {
+    const r = journeyReport(
+      [
+        j(
+          'a',
+          [
+            ['search', 1],
+            ['click', 1],
+          ],
+          { tied: true }
+        ),
+        j(
+          'b',
+          [
+            ['search', 1],
+            ['search', 1],
+          ],
+          { proxy: true }
+        ),
+        j('c', [['product_view', 1]]),
+      ],
+      { ...opts, min_searches: 1 }
+    );
+    expect([r.eligible, r.tied, r.proxy]).toEqual([2, 1, 1]);
+    expect(r.paths.map((p) => p.examples)).toEqual([['a'], ['b']]);
   });
 });

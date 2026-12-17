@@ -16,7 +16,7 @@ Settings live in the `ubi_search_log_settings` index, one document per section: 
 `indices`, `segments`, `judge`, `api_keys`. Reads keep only the fields a section's defaults know,
 so a field removed in a later version does not block saving.
 
-API keys are entered in the settings dialog and stored per provider in `api_keys`. They are
+API keys are entered in the settings dialogue and stored per provider in `api_keys`. They are
 **write-only**: no response carries a key, only whether one is stored. A provider without a
 stored key falls back to the `UBI_JUDGE_API_KEY` environment variable. Keys never appear in
 logs or error messages.

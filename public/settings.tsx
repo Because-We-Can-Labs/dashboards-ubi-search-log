@@ -26,6 +26,7 @@ import {
   EuiSelect,
   EuiSpacer,
   EuiSwitch,
+  EuiCheckbox,
   EuiTabbedContent,
   EuiText,
   EuiTextArea,
@@ -37,7 +38,9 @@ import {
   DEFAULT_INDICES,
   DEFAULT_JUDGE_PROMPT,
   DEFAULT_JUDGE_SETTINGS,
+  DEFAULT_FEATURE_SETTINGS,
   DEFAULT_SEGMENT_SETTINGS,
+  FeatureSettings,
   FrequencyResponse,
   GeneralSettings,
   Indices,
@@ -74,6 +77,11 @@ const PROVIDERS: Array<{ value: JudgeProvider; text: string; model: string }> = 
 
 const INDEX_FIELDS: Array<{ key: keyof Indices; label: string; help: string }> = [
   {
+    key: 'collection',
+    label: 'Collection name',
+    help: 'Optional. Saving stores these indices under this name; switch between saved collections in the page header.',
+  },
+  {
     key: 'queries',
     label: 'Queries index',
     help: 'Searches the UBI plugin records. A pattern such as ubi_queries-* works too.',
@@ -85,13 +93,13 @@ const INDEX_FIELDS: Array<{ key: keyof Indices; label: string; help: string }> =
   },
   {
     key: 'judgments',
-    label: 'Judgments index',
-    help: 'Relevance judgments: written by you and by the LLM judge. One index name.',
+    label: 'Judgements index',
+    help: 'Relevance judgements: written by you and by the LLM judge. One index name.',
   },
   {
     key: 'docs_index',
     label: 'Documents index',
-    help: 'Your product catalog, since UBI only stores ids: product names in a search, LTR scores by feature and the LLM judge read it.',
+    help: 'Your product catalogue, since UBI only stores ids: product names in a search, LTR scores by feature and the LLM judge read it.',
   },
   {
     key: 'docs_id_field',
@@ -219,6 +227,42 @@ function SegmentsTab({
         </>
       )}
     </EuiForm>
+  );
+}
+
+/** Which tabs the page shows: Searches and Sessions always, the analyses when ticked. */
+function FeaturesTab({
+  features,
+  set,
+}: {
+  features: FeatureSettings;
+  set: (f: FeatureSettings) => void;
+}) {
+  const box = (id: string, label: string, checked: boolean, onChange?: (v: boolean) => void) => (
+    <EuiCheckbox
+      id={`ubiFeature-${id}`}
+      label={label}
+      checked={checked}
+      disabled={!onChange}
+      onChange={(e) => onChange?.(e.target.checked)}
+    />
+  );
+  return (
+    <>
+      <EuiSpacer size="m" />
+      <EuiFormRow label="Tabs to show" helpText="Searches and Sessions are always shown.">
+        <>
+          {box('searches', 'Searches', true)}
+          {box('sessions', 'Sessions', true)}
+          {box('diversity', 'Diversity', features.diversity, (diversity) =>
+            set({ ...features, diversity })
+          )}
+          {box('journeys', 'Journeys', features.journeys, (journeys) =>
+            set({ ...features, journeys })
+          )}
+        </>
+      </EuiFormRow>
+    </>
   );
 }
 
@@ -551,8 +595,8 @@ export function SettingsModal({ http, notifications, range, onClose, onSaved }: 
   useEffect(() => {
     http
       .get<SettingsResponse>(`${API_BASE}/settings`)
-      .then(({ general, indices, segments, judge, api_keys: apiKeys }) => {
-        setSettings({ general, indices, segments, judge });
+      .then(({ features, general, indices, segments, judge, api_keys: apiKeys }) => {
+        setSettings({ features, general, indices, segments, judge });
         setKeys(apiKeys);
       })
       .catch((e) => setError(httpErrorMessage(e)));
@@ -610,6 +654,16 @@ export function SettingsModal({ http, notifications, range, onClose, onSaved }: 
                 ),
               },
               {
+                id: 'features',
+                name: 'Features',
+                content: (
+                  <FeaturesTab
+                    features={settings.features}
+                    set={(features) => setSettings({ ...settings, features })}
+                  />
+                ),
+              },
+              {
                 id: 'indices',
                 name: tabName('Indices', validateIndices(settings.indices, settings.judge.enabled)),
                 content: (
@@ -656,6 +710,7 @@ export function SettingsModal({ http, notifications, range, onClose, onSaved }: 
         <EuiButtonEmpty
           onClick={() =>
             setSettings({
+              features: DEFAULT_FEATURE_SETTINGS,
               general: DEFAULT_GENERAL_SETTINGS,
               indices: DEFAULT_INDICES,
               segments: DEFAULT_SEGMENT_SETTINGS,

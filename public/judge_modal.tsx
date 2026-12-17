@@ -112,7 +112,7 @@ export function JudgeModal({
         {count && (
           <EuiText size="s">
             <p>
-              <strong>{count.pairs}</strong> results have no judgment yet, in {count.queries}{' '}
+              <strong>{count.pairs}</strong> results have no judgement yet, in {count.queries}{' '}
               queries of the {count.searches} searches that match the list&apos;s current filters
               (query, user, segment, event, time range). A result counts once per query.
             </p>
@@ -124,7 +124,7 @@ export function JudgeModal({
             )}
             <p>
               The judge is called once per query and every call is billed by its provider. Your own
-              judgment, where there is one, still wins over the judge&apos;s grade.
+              judgement, where there is one, still wins over the judge&apos;s grade.
             </p>
           </EuiText>
         )}
@@ -160,7 +160,7 @@ export function JudgeModal({
                   { field: 'query', name: 'Query', width: '20%' },
                   { field: 'document', name: 'Document', width: '40%' },
                   {
-                    name: 'Judgment',
+                    name: 'Judgement',
                     render: (r: JudgedItem) => (
                       <span title={r.reason}>
                         <strong>{r.label}</strong>

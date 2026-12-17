@@ -34,6 +34,7 @@ import {
   TimelineItem,
 } from '../common';
 import { ActionBadges } from './badges';
+import { appLink, searchUrl, sessionUrl } from './links';
 import { httpErrorMessage } from './http_error';
 
 const fmtTime = (ts: string) => new Date(ts).toLocaleString();
@@ -120,8 +121,7 @@ export function SessionsView({
       name: 'Session',
       width: '140px',
       render: (id: string) => (
-        // eslint-disable-next-line @elastic/eui/require-href-for-link -- opens the panel: renders a <button>
-        <EuiLink onClick={() => setSelected(id)} title={id}>
+        <EuiLink {...appLink(sessionUrl(id), () => setSelected(id))} title={id}>
           {short(id)}
         </EuiLink>
       ),
@@ -274,8 +274,10 @@ function SessionFlyout({
   const searchLink = (n?: number | null) => {
     const s = n == null ? undefined : d?.searches[n - 1];
     return s ? (
-      // eslint-disable-next-line @elastic/eui/require-href-for-link -- opens the search's panel: renders a <button>
-      <EuiLink onClick={() => onOpenSearch(s.query_id)} title="Open this search">
+      <EuiLink
+        {...appLink(searchUrl(s.query_id), () => onOpenSearch(s.query_id))}
+        title="Open this search"
+      >
         {n}
       </EuiLink>
     ) : (
@@ -323,7 +325,7 @@ function SessionFlyout({
         t.action === 'search' && t.search ? (
           d?.searches[t.search - 1]?.user_query || <i>(empty)</i>
         ) : (
-          <span title={t.object_id}>{short(t.object_id)}</span>
+          <span title={t.object_id}>{short(t.object_id) ?? t.text}</span>
         ),
     },
     { field: 'search', name: 'Search #', render: searchLink },

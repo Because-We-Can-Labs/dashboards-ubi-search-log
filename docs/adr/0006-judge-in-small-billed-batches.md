@@ -13,7 +13,7 @@ browser, could not be cancelled, and would show nothing until the end.
 "Judge unjudged results" works on the pairs of the searches matching the list's current
 filters (query, user, segment, time range), scanning the newest 10000 searches. Pairs are judged
 in requests of at most 10: "Judge 10" sends one, "Judge all" loops with "Cancel after this
-batch". Each batch returns the graded rows, shown as query | document | judgment.
+batch". Each batch returns the graded rows, shown as query | document | judgement.
 
 The loop stops when a batch has any failure, makes no progress, or nothing remains, so a
 failing pair is never paid for repeatedly.

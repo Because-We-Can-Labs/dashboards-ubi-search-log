@@ -15,12 +15,12 @@ Settings → Indices holds:
 
 - queries (`ubi_queries`) and events (`ubi_events`): read-only, so names, patterns and
   comma-separated lists are allowed;
-- judgments (`ubi_judgments`): written to, so one plain index name;
+- judgements (`ubi_judgments`): written to, so one plain index name;
 - the documents index, its id field (`_id` for the document id) and the text fields the judge is
   shown. Required only while the judge is on.
 
 ## Consequences
 
-- Whatever writes your own judgments must use the same index name; renaming the judgments index
+- Whatever writes your own judgements must use the same index name; renaming the judgements index
   in the plugin alone separates the two.
 - A missing index shows OpenSearch's "no such index" error on the page.

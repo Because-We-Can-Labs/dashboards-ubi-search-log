@@ -142,7 +142,7 @@ export function sourceValue(source: unknown, field: string): unknown {
 
 // ---- running the judge ----
 
-/** What one judgment says about a result; relevance null = judged, but not confidently. */
+/** What one judgement says about a result; relevance null = judged, but not confidently. */
 export interface JudgmentInfo {
   relevance: number | null; // 0-3, the scale nDCG uses
   source: 'manual' | 'llm';
@@ -269,7 +269,7 @@ export interface SearchFilters {
 }
 
 export interface UnjudgedCount {
-  pairs: number; // distinct (query, result) pairs with no judgment and a document to judge
+  pairs: number; // distinct (query, result) pairs with no judgement and a document to judge
   queries: number;
   searches: number; // searches scanned
   no_document: number; // unjudged pairs whose result is not in the documents index: skipped
@@ -325,10 +325,11 @@ export function validateGeneralSettings(s: GeneralSettings): string[] {
 
 /** Where UBI's data is; the defaults are the names the UBI plugin creates. */
 export interface Indices {
+  collection: string; // a name for this set of indices: saved under it, picked in the header
   queries: string;
   events: string;
   judgments: string; // written by you and by the LLM judge
-  // the product catalog the LLM judge reads each result's text from: the index, the field
+  // the product catalogue the LLM judge reads each result's text from: the index, the field
   // holding UBI's object id (_id for the document id) and the fields it is shown
   docs_index: string;
   docs_id_field: string;
@@ -336,6 +337,7 @@ export interface Indices {
 }
 
 export const DEFAULT_INDICES: Indices = {
+  collection: '',
   queries: 'ubi_queries',
   events: 'ubi_events',
   judgments: 'ubi_judgments',
@@ -347,12 +349,13 @@ export const DEFAULT_INDICES: Indices = {
 /** judgeOn: the LLM judge needs the documents index, unused otherwise. */
 export function validateIndices(s: Indices, judgeOn = false): string[] {
   const errors: string[] = [];
-  // read-only indices may be patterns or lists (ubi_queries-*); judgments is written to
+  if (s.collection.length > 100) errors.push('collection name: at most 100 characters');
+  // read-only indices may be patterns or lists (ubi_queries-*); judgements is written to
   const readable = /^[a-z0-9][a-z0-9._*,-]*$/;
   if (!readable.test(s.queries)) errors.push('queries index: lowercase name or pattern');
   if (!readable.test(s.events)) errors.push('events index: lowercase name or pattern');
   if (!/^[a-z0-9][a-z0-9._-]*$/.test(s.judgments))
-    errors.push('judgments index: one lowercase index name, no pattern');
+    errors.push('judgements index: one lowercase index name, no pattern');
   if (s.docs_index && !readable.test(s.docs_index))
     errors.push('documents index: lowercase name or pattern');
   if (judgeOn && !s.docs_index)
@@ -458,12 +461,37 @@ export interface LtrResponse {
   models: LtrModel[];
 }
 
+/** Which optional tabs are shown; Searches and Sessions always are. */
+export interface FeatureSettings {
+  diversity: boolean;
+  journeys: boolean;
+}
+
+export const DEFAULT_FEATURE_SETTINGS: FeatureSettings = { diversity: false, journeys: true };
+
 export interface Settings {
+  features: FeatureSettings;
   general: GeneralSettings;
   indices: Indices;
   segments: SegmentSettings;
   judge: JudgeSettings;
 }
+
+/** The saved index sets, and the one in use ('' when the current indices have no name). */
+export interface CollectionsResponse {
+  names: string[];
+  active: string;
+}
+
+/** Events (and search records) per action over a time range, for the event charts. */
+export interface EventTimeline {
+  interval: string; // the bucket width, e.g. 1d
+  totals: Array<{ action: string; count: number }>; // most frequent first
+  points: Array<{ t: number; action: string; count: number }>; // t: bucket start, epoch ms
+}
+
+// search records carry no action_name: they are counted under this name
+export const SEARCH_RECORD = 'search (record)';
 
 export interface SettingsResponse extends Settings {
   api_keys: KeyStatus;
@@ -499,10 +527,10 @@ export function meanReciprocalRank(stats: ClickStats[]): number | null {
 }
 
 /**
- * Normalized discounted cumulative gain of a ranked list of relevance labels
+ * Normalised discounted cumulative gain of a ranked list of relevance labels
  * (Järvelin & Kekäläinen), using exponential gain 2^label - 1 and a log2(rank + 1)
  * discount with ranks from 1. The ideal is the same labels sorted best first;
- * a missing label counts as 0. Returns null when there is nothing to normalize:
+ * a missing label counts as 0. Returns null when there is nothing to normalise:
  * an empty list, or no label above 0.
  */
 export function ndcg(relevances: Array<number | null>, k?: number): number | null {
@@ -531,7 +559,7 @@ export function median(values: number[]): number | null {
 
 export interface Ndcgs {
   ndcg: number | null; // at the configured cutoff
-  judged: number; // results that have a judgment
+  judged: number; // results that have a judgement
 }
 
 export interface SearchRow extends ClickStats, Ndcgs {
@@ -752,6 +780,7 @@ export interface SessionQueryDoc {
 
 export interface SessionEvent extends UbiEvent {
   query_id?: string;
+  user_query?: string;
   event_attributes?: UbiEvent['event_attributes'] & { timestamp_origin?: string };
 }
 
@@ -780,6 +809,7 @@ export interface TimelineItem {
   timestamp: string;
   action: string; // 'search' for a query doc
   object_id?: string;
+  text?: string; // what the event says it was about: its user_query or message
   search?: number; // n of the search the event belongs to
   proxy_time: boolean; // timestamp borrowed from the search, not observed
 }
@@ -889,10 +919,377 @@ export function sessionJourney(queries: SessionQueryDoc[], events: SessionEvent[
         timestamp: e.timestamp,
         action: e.action_name,
         object_id: objectOf(e),
+        text: e.user_query || e.message || undefined,
         search: e.query_id ? nOf.get(e.query_id) : undefined,
         proxy_time: e.event_attributes?.timestamp_origin === 'query_timestamp_proxy',
       })),
   ].sort((a, b) => t(a.timestamp) - t(b.timestamp)); // stable: searches first on equal times
 
   return { searches, purchases, timeline, distinct_returned: seen.size };
+}
+
+/** One search with a result list in a session, against the session's earlier searches. */
+export interface DiversityStep {
+  size: number; // distinct products it returned
+  new: number; // of those, returned by no earlier search of the session
+  jaccard_prev: number | null; // overlap with the previous search's set; null for the first
+}
+
+export interface DiversityCohort {
+  name: string;
+  sessions: number;
+  median_searches: number | null; // searches with a result list
+  median_distinct: number | null; // distinct products the session's searches returned
+  repeat_ratio: number | null; // mean share of returned products an earlier search had returned
+  later_searches: number; // searches after the first: the base of the columns below
+  novelty: number | null; // mean share of a later search's products that are new to the session
+  all_new: number | null; // share of later searches with only new products
+  identical: number | null; // share with the same set as the previous search
+  partial: number | null; // share overlapping the previous search in part
+}
+
+export interface DiversityPosition {
+  position: string; // '2' … '5', '6+'
+  searches: number;
+  novelty: number | null;
+  identical: number | null;
+  examples: string[]; // up to 5 sessions whose last search is at this position (6+: 6 or more)
+}
+
+export const DIVERSITY_METRICS = [
+  'median_distinct',
+  'repeat_ratio',
+  'novelty',
+  'all_new',
+  'identical',
+  'partial',
+] as const;
+export type DiversityMetric = (typeof DIVERSITY_METRICS)[number];
+
+/** A metric's difference between sessions with and without the event, with a 95% range. */
+export interface DiversityDifference {
+  metric: DiversityMetric;
+  low: number; // 2.5th percentile of (with - without) over resampled sessions
+  high: number; // 97.5th percentile
+  real: boolean; // the range excludes 0
+}
+
+/** Mean distinct products a group's sessions had been shown after their n-th search. */
+export interface DiscoveryPoint {
+  cohort: string;
+  search: number; // 1 … CURVE_SEARCHES
+  sessions: number; // sessions that reached this search: the mean is over them
+  distinct: number;
+}
+
+export const CURVE_SEARCHES = 10;
+export const CURVE_MIN_SESSIONS = 10; // fewer sessions than this: the point is left out
+
+export interface DiversityResponse {
+  cohorts: DiversityCohort[];
+  positions: DiversityPosition[];
+  curve: DiscoveryPoint[];
+  differences: DiversityDifference[]; // empty without an event, or with fewer than 2 sessions a side
+}
+
+const BOOTSTRAP_ROUNDS = 1000;
+
+/** Seeded PRNG (Park-Miller): the same data gives the same ranges on every reload. */
+function seeded(seed: number) {
+  let a = seed;
+  return () => {
+    a = (a * 16807) % 2147483647;
+    return (a - 1) / 2147483646;
+  };
+}
+
+const share = <T>(v: T[], f: (x: T) => boolean) =>
+  v.length ? v.filter(f).length / v.length : null;
+
+/** Result diversity of sessions with 2+ searches with a result list, split by `event`. */
+export function diversityReport(
+  all: Array<{ id: string; steps: DiversityStep[]; has: boolean }>,
+  event: string
+): DiversityResponse {
+  // only searches with a result list are measured: a session needs two of them, so every session
+  // here has a search #2 and both tables cover the same sessions
+  const sessions = all.filter((s) => s.steps.length >= 2);
+  const cohort = (name: string, of: typeof sessions): DiversityCohort => {
+    const withResults = of.filter((s) => s.steps.some((x) => x.size > 0));
+    const later = of.flatMap((s) => s.steps.slice(1));
+    return {
+      name,
+      sessions: of.length,
+      median_searches: median(of.map((s) => s.steps.length)),
+      median_distinct: median(of.map((s) => s.steps.reduce((a, x) => a + x.new, 0))),
+      repeat_ratio: mean(
+        withResults.map(
+          (s) =>
+            1 - s.steps.reduce((a, x) => a + x.new, 0) / s.steps.reduce((a, x) => a + x.size, 0)
+        )
+      ),
+      later_searches: later.length,
+      novelty: mean(later.filter((x) => x.size > 0).map((x) => x.new / x.size)),
+      all_new: share(later, (x) => x.size > 0 && x.new === x.size),
+      identical: share(later, (x) => x.jaccard_prev === 1),
+      partial: share(
+        later,
+        (x) => x.jaccard_prev !== null && x.jaccard_prev > 0 && x.jaccard_prev < 1
+      ),
+    };
+  };
+  const byPosition = new Map<string, DiversityStep[]>();
+  const examples = new Map<string, Set<string>>();
+  for (const s of sessions)
+    s.steps.slice(1).forEach((x, i) => {
+      const p = i + 2 < 6 ? String(i + 2) : '6+';
+      if (!byPosition.has(p)) byPosition.set(p, []);
+      byPosition.get(p)!.push(x);
+      if (!examples.has(p)) examples.set(p, new Set());
+      // a session ending here, so each row shows different sessions
+      if (examples.get(p)!.size < 5 && (p === '6+' || i + 2 === s.steps.length))
+        examples.get(p)!.add(s.id);
+    });
+  // Resample whole sessions, not searches: searches of one session are not independent.
+  // shortcut: 1000 rounds re-run cohort() over every session; slow past ~100k sessions
+  const withEvent = sessions.filter((s) => s.has);
+  const without = sessions.filter((s) => !s.has);
+  const differences: DiversityDifference[] = [];
+  if (event && withEvent.length > 1 && without.length > 1) {
+    const rand = seeded(1);
+    const resample = (v: typeof sessions) => v.map(() => v[Math.floor(rand() * v.length)]);
+    const diffs = new Map<DiversityMetric, number[]>(DIVERSITY_METRICS.map((m) => [m, []]));
+    for (let r = 0; r < BOOTSTRAP_ROUNDS; r++) {
+      const a = cohort('', resample(withEvent));
+      const b = cohort('', resample(without));
+      for (const m of DIVERSITY_METRICS) {
+        const x = a[m];
+        const y = b[m];
+        if (x != null && y != null) diffs.get(m)!.push(x - y);
+      }
+    }
+    for (const m of DIVERSITY_METRICS) {
+      const d = diffs.get(m)!.sort((x, y) => x - y);
+      if (d.length < BOOTSTRAP_ROUNDS / 2) continue; // mostly undefined: no range
+      const low = d[Math.floor(0.025 * d.length)];
+      const high = d[Math.ceil(0.975 * d.length) - 1];
+      differences.push({ metric: m, low, high, real: low > 0 || high < 0 });
+    }
+  }
+  const curve: DiscoveryPoint[] = [];
+  const groups: Array<[string, typeof sessions]> = event
+    ? [
+        [`With ${event}`, withEvent],
+        [`Without ${event}`, without],
+      ]
+    : [['All', sessions]];
+  for (const [name, of] of groups)
+    for (let n = 1; n <= CURVE_SEARCHES; n++) {
+      const reached = of.filter((x) => x.steps.length >= n);
+      if (reached.length < CURVE_MIN_SESSIONS) break;
+      const seen = reached.map((x) => x.steps.slice(0, n).reduce((a, st) => a + st.new, 0));
+      curve.push({ cohort: name, search: n, sessions: reached.length, distinct: mean(seen)! });
+    }
+  return {
+    differences,
+    curve,
+    cohorts: [
+      ...(event
+        ? [cohort(`2+ searches, ${event}`, withEvent), cohort(`2+ searches, no ${event}`, without)]
+        : []),
+      cohort('All with 2+ searches', sessions),
+    ],
+    positions: ['2', '3', '4', '5', '6+']
+      .filter((p) => byPosition.has(p))
+      .map((p) => {
+        const v = byPosition.get(p)!;
+        return {
+          position: p,
+          searches: v.length,
+          novelty: mean(v.filter((x) => x.size > 0).map((x) => x.new / x.size)),
+          identical: share(v, (x) => x.jaccard_prev === 1),
+          examples: [...examples.get(p)!],
+        };
+      }),
+  };
+}
+
+/** One purchase (or other event on a product), against the searches before it in its session. */
+export interface DiscoveryRow {
+  before: number; // searches in the session before the event
+  first: number | null; // which of them (1 = the session's first) first returned the product
+  ms: number | null; // time from that search to the event
+}
+
+export interface DiscoveryResponse {
+  events: number;
+  no_search_before: number; // no search earlier in the session
+  not_returned: number; // searches before, none returned the product
+  returned: number; // an earlier search returned it
+  first_search: Array<{ bucket: string; events: number }>; // which search first returned it
+  searches_after: Array<{ bucket: string; events: number }>; // searches between that and the event
+  median_ms: number | null; // from the first search that returned it to the event
+}
+
+const bucketed = (values: number[], buckets: string[]) =>
+  buckets.map((bucket, i) => ({
+    bucket,
+    events: values.filter((v) =>
+      i === buckets.length - 1 ? v >= Number(bucket.replace('+', '')) : v === Number(bucket)
+    ).length,
+  }));
+
+/** Where the products of an event (for example purchase) were first returned by search. */
+export function discoveryReport(rows: DiscoveryRow[]): DiscoveryResponse {
+  const found = rows.filter((r) => r.first != null);
+  return {
+    events: rows.length,
+    no_search_before: rows.filter((r) => r.before === 0).length,
+    not_returned: rows.filter((r) => r.before > 0 && r.first == null).length,
+    returned: found.length,
+    first_search: bucketed(
+      found.map((r) => r.first!),
+      ['1', '2', '3', '4', '5+']
+    ),
+    searches_after: bucketed(
+      found.map((r) => r.before - r.first!),
+      ['0', '1', '2', '3+']
+    ),
+    median_ms: median(found.map((r) => r.ms!)),
+  };
+}
+
+// ---- Journeys: action paths per session ----
+
+export const JOURNEY_RULES_VERSION = 1; // bump when the tokens or their order rules change
+
+// the conversion event the user picks is added to either preset
+export const JOURNEY_PRESETS = {
+  search: ['search', 'click'],
+  full: ['search', 'click', 'product_view', 'add_to_cart', 'remove_from_cart'],
+} as const;
+export type JourneyPreset = keyof typeof JOURNEY_PRESETS;
+export type JourneyMode = 'exact' | 'compressed' | 'abstract';
+export type JourneyCohort = 'all' | 'with' | 'without'; // sessions with or without the conversion
+
+/** One session as the cluster returns it: its kept actions in time order. */
+export interface RawJourney {
+  id: string;
+  start: number; // first doc of the session, ms
+  tied: boolean; // two kept actions share a timestamp: their order is a tie-break
+  proxy: boolean; // clicks timed by their search (grouped as click ×n right after it)
+  seq: Array<[string, number]>; // [action, count]; count > 1 only for a click group
+  ex: Record<string, number>; // actions left out, by name
+}
+
+/** A token's key: `action` or `action*count`. Keys, not display text, identify paths. */
+const tokenKey = (a: string, n: number) => (n > 1 ? `${a}*${n}` : a);
+export const tokenAction = (key: string) => key.split('*')[0];
+export const tokenCount = (key: string) => Number(key.split('*')[1] ?? 1);
+
+/** A session's path: truncated at its first conversion event, else ended by `end`. */
+export function journeyPath(
+  seq: Array<[string, number]>,
+  mode: JourneyMode,
+  conversion = '' // '': none, the path runs to its end
+): string[] {
+  const cut = conversion ? seq.findIndex(([a]) => a === conversion) : -1;
+  const tokens: Array<[string, number]> = [
+    ...(cut >= 0 ? seq.slice(0, cut + 1) : seq),
+    ...(cut >= 0 ? [] : [['end', 1] as [string, number]]),
+  ];
+  if (mode === 'exact') return tokens.map(([a, n]) => tokenKey(a, n));
+  const runs: Array<[string, number]> = [];
+  for (const [a, n] of tokens) {
+    const last = runs[runs.length - 1];
+    if (last && last[0] === a) last[1] += n;
+    else runs.push([a, n]);
+  }
+  return runs.map(([a, n]) => tokenKey(a, mode === 'abstract' ? 1 : n));
+}
+
+export interface JourneyPathRow {
+  path: string[];
+  sessions: number;
+  share: number; // of the eligible sessions
+  median_searches: number | null;
+  examples: string[];
+}
+
+/** How the chosen conversion's events in the range connect to sessions and searches. */
+export interface ConversionCheck {
+  total: number; // events of the conversion action in the range
+  no_session: number; // of them, without session_id: in no path
+  no_session_linked: number; // of those, whose query_id matches a logged search
+}
+
+export interface JourneyReport {
+  version: number;
+  conversion_check?: ConversionCheck; // set when a conversion is chosen
+  eligible: number; // sessions starting in the range with the minimum searches, in the cohort
+  started_before: number; // read because they had activity in the range, but started earlier
+  distinct_paths: number;
+  shown_sessions: number; // sessions the listed paths cover
+  tied: number;
+  proxy: number;
+  excluded: Record<string, number>;
+  paths: JourneyPathRow[];
+}
+
+/** Path frequencies of a session population. */
+export function journeyReport(
+  raw: RawJourney[],
+  o: {
+    from: number;
+    mode: JourneyMode;
+    cohort: JourneyCohort;
+    conversion: string; // the action that ends a path; '' for none
+    min_searches: number;
+    top: number;
+  }
+): JourneyReport {
+  const started = raw.filter((s) => s.start >= o.from);
+  const base = started
+    .map((s) => ({
+      s,
+      path: journeyPath(s.seq, o.mode, o.conversion),
+      converted: !!o.conversion && s.seq.some(([a]) => a === o.conversion),
+      searches: s.seq.filter(([a]) => a === 'search').length,
+    }))
+    .filter((x) => x.searches >= o.min_searches);
+  const eligible = base.filter((x) => o.cohort === 'all' || (o.cohort === 'with') === x.converted);
+
+  const byPath = new Map<string, { path: string[]; searches: number[]; ids: string[] }>();
+  for (const x of eligible) {
+    const k = x.path.join('>');
+    if (!byPath.has(k)) byPath.set(k, { path: x.path, searches: [], ids: [] });
+    const g = byPath.get(k)!;
+    g.searches.push(x.searches);
+    g.ids.push(x.s.id);
+  }
+  const paths = [...byPath.values()]
+    .sort((a, b) => b.ids.length - a.ids.length || a.path.join('>').localeCompare(b.path.join('>')))
+    .slice(0, o.top)
+    .map((g) => ({
+      path: g.path,
+      sessions: g.ids.length,
+      share: eligible.length ? g.ids.length / eligible.length : 0,
+      median_searches: median(g.searches),
+      examples: [...g.ids].sort().slice(0, 5),
+    }));
+
+  const excluded: Record<string, number> = {};
+  for (const s of started)
+    for (const [a, n] of Object.entries(s.ex)) excluded[a] = (excluded[a] ?? 0) + n;
+  return {
+    version: JOURNEY_RULES_VERSION,
+    eligible: eligible.length,
+    started_before: raw.length - started.length,
+    distinct_paths: byPath.size,
+    shown_sessions: paths.reduce((a, p) => a + p.sessions, 0),
+    tied: eligible.filter((x) => x.s.tied).length,
+    proxy: eligible.filter((x) => x.s.proxy).length,
+    excluded,
+    paths,
+  };
 }

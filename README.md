@@ -5,7 +5,7 @@ An OpenSearch Dashboards plugin for search relevance work on top of
 It does three things:
 
 1. **[Search log](#1-search-log)**: every search your users ran, what they saw and what they did with it.
-2. **[Judgments and metrics](#2-judgments-and-metrics)**: grade results yourself or with an LLM judge, and score each search with nDCG.
+2. **[Judgements and metrics](#2-judgements-and-metrics)**: grade results yourself or with an LLM judge, and score each search with nDCG.
 3. **[LTR effect with explanations](#3-ltr-effect-with-explanations)**: for searches reranked by a Learning to Rank model, see each result's model score and which features moved it.
 
 [▶ Demo video (1:23)](docs/images/demo.mp4)
@@ -34,15 +34,24 @@ Searches are counted from the queries index, so installations that log no `searc
 get them. `session_id` is optional in UBI: without it this tab stays empty. See
 [ADR 10](docs/adr/0010-sessions-view.md).
 
-## 2. Judgments and metrics
+### Diversity
 
-Each search gets nDCG@k (k defaults to 10, set in Settings → General) against the judgments in
+The **Diversity** tab describes how the results of successive searches in a session relate, for
+sessions with 2+ searches, split by whether the session has an event (for example purchase):
+distinct products returned, repeat ratio, and for each later search its novelty (share of products
+no earlier search in the session returned) and overlap with the search before it, also by the
+search's position in the session. A product counts as seen when a search returned it. The
+per-session work runs in OpenSearch as a scripted metric, in batches of 1000 sessions.
+
+## 2. Judgements and metrics
+
+Each search gets nDCG@k (k defaults to 10, set in Settings → General) against the judgements in
 `ubi_judgments` (`user_query`, `object_id`, `relevance` 0–3). Without that index the nDCG
-columns stay blank. Judgments come from two sources:
+columns stay blank. Judgements come from two sources:
 
-- **Your own.** Any judgments you write to `ubi_judgments`, for example from human raters.
+- **Your own.** Any judgements you write to `ubi_judgments`, for example from human raters.
 - **LLM judge.** "Judge unjudged results" (on when the judge is enabled in Settings → LLM-as-judge)
-  grades the (query, result) pairs that have no judgment yet, for the searches matching the
+  grades the (query, result) pairs that have no judgement yet, for the searches matching the
   list's filters: "Judge 10", or "Judge all" in batches of 10 with Cancel. The judge reads each
   result's text from the documents index set in Settings → Indices; results not found there are
   skipped and counted.
@@ -52,8 +61,8 @@ Ollama (`/chat/completions` with a strict JSON schema), and TypeSafe Jev (`/v1/s
 choice question per result; grades below the confidence threshold stay unjudged). An answer
 that is not exactly one valid grade per result is discarded.
 
-LLM judgments go to `ubi_judgments` with `source: llm`, the grade on its own scale, the scale,
-the model and the reason. nDCG maps every scale onto 0–3, and your own judgment for the same
+LLM judgements go to `ubi_judgments` with `source: llm`, the grade on its own scale, the scale,
+the model and the reason. nDCG maps every scale onto 0–3, and your own judgement for the same
 result wins over the LLM's.
 
 ## 3. LTR effect with explanations
@@ -98,7 +107,7 @@ A plugin only loads on the exact Dashboards version it was built for.
 Settings live in the `ubi_search_log_settings` index: one document each for `general`,
 `indices`, `segments`, `judge` and `api_keys`.
 
-- Indices: the UBI queries, events and judgments indices (defaults `ubi_queries`, `ubi_events`,
+- Indices: the UBI queries, events and judgements indices (defaults `ubi_queries`, `ubi_events`,
   `ubi_judgments`; queries and events may be patterns), and the documents index the judge reads
   result text from, with its id field and text fields.
 - Query segments: head / torso / tail. Queries are ranked by how often they were
@@ -126,7 +135,7 @@ cd ~/work/osd/OpenSearch-Dashboards-3.10.0 && nvm install && yarn osd bootstrap
 ## CI
 
 `.github/workflows/build.yml` builds on every push and pull request and uploads the zip as an
-artifact. Pushing a semver tag (`v1.2.3` or `1.2.3`) stamps that version into the plugin, creates the
+artefact. Pushing a semver tag (`v1.2.3` or `1.2.3`) stamps that version into the plugin, creates the
 GitHub release and attaches the zips; a tag with a `-` suffix (`v1.3.0-rc.1`) becomes a prerelease. To support another
 Dashboards version, add it to the workflow's `osd_version` matrix.
 

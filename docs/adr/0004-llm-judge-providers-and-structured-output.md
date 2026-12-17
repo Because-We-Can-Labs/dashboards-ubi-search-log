@@ -5,7 +5,7 @@ Status: Accepted
 
 ## Context
 
-Your own judgments rarely cover every result a search shows. The rest need another grader. Teams
+Your own judgements rarely cover every result a search shows. The rest need another grader. Teams
 use different model vendors, and some run models locally.
 
 ## Decision
@@ -27,5 +27,5 @@ results without a document are skipped and counted. Calls time out after 180 s.
 ## Consequences
 
 - Grades are comparable across providers only through the shared scale (ADR 5).
-- Jev returns no reason, so its judgments have none.
+- Jev returns no reason, so its judgements have none.
 - Defaults have cost: Opus is the most capable and the most expensive Anthropic model.

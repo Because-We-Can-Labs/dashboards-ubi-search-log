@@ -11,9 +11,16 @@ import {
   API_BASE,
   clickStats,
   DEFAULT_GENERAL_SETTINGS,
+  CollectionsResponse,
   DEFAULT_INDICES,
+  ConversionCheck,
+  EventTimeline,
+  JourneyCohort,
+  SEARCH_RECORD,
   DEFAULT_JUDGE_SETTINGS,
+  DEFAULT_FEATURE_SETTINGS,
   DEFAULT_SEGMENT_SETTINGS,
+  FeatureSettings,
   docsFields,
   sourceValue,
   FrequencyCount,
@@ -37,6 +44,16 @@ import {
   mean,
   meanReciprocalRank,
   median,
+  diversityReport,
+  journeyReport,
+  JourneyReport,
+  JOURNEY_PRESETS,
+  RawJourney,
+  discoveryReport,
+  DiscoveryResponse,
+  DiscoveryRow,
+  DiversityResponse,
+  DiversityStep,
   ndcg,
   SearchDetailResponse,
   SearchFilters,
@@ -123,8 +140,8 @@ async function searchHits<T>(
 type Judgments = Map<string, Map<string, JudgmentInfo>>;
 
 /**
- * user_query -> object_id -> judgment; empty when the index doesn't exist yet.
- * A manual judgment wins over an LLM one for the same result: a person decided it.
+ * user_query -> object_id -> judgement; empty when the index doesn't exist yet.
+ * A manual judgement wins over an LLM one for the same result: a person decided it.
  */
 async function loadJudgments(
   client: OpenSearchClient,
@@ -141,9 +158,9 @@ async function loadJudgments(
       size: 10000,
       query: { terms: { user_query: queries } },
     });
-    // the judge must see every judgment, or it would pay to judge known results again
+    // the judge must see every judgement, or it would pay to judge known results again
     if (complete && hits.hits.length === 10000)
-      throw new Error('more than 10000 judgments for these searches: narrow the filters');
+      throw new Error('more than 10000 judgements for these searches: narrow the filters');
     for (const { _source: j } of hits.hits) {
       const forQuery = out.get(j.user_query) ?? new Map<string, JudgmentInfo>();
       const { user_query: _q, object_id: _o, source, ...rest } = j;
@@ -294,8 +311,28 @@ const readSegments = (client: OpenSearchClient) =>
 const readIndices = (client: OpenSearchClient) =>
   readSection<Indices>(client, 'indices', DEFAULT_INDICES);
 
+// named index sets, one settings doc: { items: [{ name, indices }] }
+const COLLECTIONS_ID = 'collections';
+interface StoredCollections {
+  items: Array<{ name: string; indices: Indices }>;
+}
+const readCollections = (client: OpenSearchClient) =>
+  readSection<StoredCollections>(client, COLLECTIONS_ID, { items: [] });
+
+async function saveCollection(client: OpenSearchClient, indices: Indices) {
+  const { items } = await readCollections(client);
+  const body: StoredCollections = {
+    items: [
+      ...items.filter((c) => c.name !== indices.collection),
+      { name: indices.collection, indices },
+    ].sort((a, b) => a.name.localeCompare(b.name)),
+  };
+  await client.index({ index: SETTINGS_INDEX, id: COLLECTIONS_ID, body, refresh: 'wait_for' });
+}
+
 async function readSettings(client: OpenSearchClient): Promise<Settings> {
   return {
+    features: await readSection<FeatureSettings>(client, 'features', DEFAULT_FEATURE_SETTINGS),
     general: await readGeneral(client),
     indices: await readIndices(client),
     segments: await readSegments(client),
@@ -344,6 +381,7 @@ export function defineRoutes(router: IRouter) {
       path: `${API_BASE}/settings`,
       validate: {
         body: schema.object({
+          features: schema.object({ diversity: schema.boolean(), journeys: schema.boolean() }),
           general: schema.object({
             default_range: schema.string({ maxLength: 20 }),
             // literals spelled out: schema.oneOf needs a tuple; validateGeneralSettings checks PAGE_SIZES too
@@ -355,6 +393,7 @@ export function defineRoutes(router: IRouter) {
             torso: schema.number(),
           }),
           indices: schema.object({
+            collection: schema.string({ maxLength: 100 }),
             queries: schema.string({ maxLength: 255 }),
             events: schema.string({ maxLength: 255 }),
             judgments: schema.string({ maxLength: 255 }),
@@ -396,6 +435,7 @@ export function defineRoutes(router: IRouter) {
         for (const [id, body] of Object.entries(settings)) {
           await os.index({ index: SETTINGS_INDEX, id, body, refresh: 'wait_for' });
         }
+        if (settings.indices.collection) await saveCollection(os, settings.indices);
         return response.ok({ body: await settingsResponse(os, settings) });
       } catch (e) {
         return response.customError({ statusCode: statusOf(e), body: { message: messageOf(e) } });
@@ -532,6 +572,61 @@ export function defineRoutes(router: IRouter) {
     }
   );
 
+  // how many events of each action, and search records, in a range and over time
+  router.get(
+    {
+      path: `${API_BASE}/events/timeline`,
+      validate: {
+        query: schema.object({
+          from: schema.string({ defaultValue: 'now-30d' }),
+          to: schema.string({ defaultValue: 'now' }),
+        }),
+      },
+    },
+    async (context, request, response) => {
+      const os: OpenSearchClient = context.core.opensearch.client.asCurrentUser;
+      try {
+        const ix = await readIndices(os);
+        const byAction = { terms: { field: 'action_name', size: 200, missing: SEARCH_RECORD } };
+        const { body } = await os.search({
+          index: `${ix.queries},${ix.events}`,
+          body: {
+            size: 0,
+            query: { range: { timestamp: { gte: request.query.from, lte: request.query.to } } },
+            aggs: {
+              total: byAction,
+              time: {
+                auto_date_histogram: { field: 'timestamp', buckets: 60 },
+                aggs: { a: byAction },
+              },
+            },
+          },
+        });
+        type Buckets = Array<{ key: string; doc_count: number }>;
+        const out: EventTimeline = {
+          interval: body.aggregations.time.interval,
+          totals: (body.aggregations.total.buckets as Buckets).map((b) => ({
+            action: b.key,
+            count: b.doc_count,
+          })),
+          // every type in every bucket, 0 included: a missing point would bridge the gap
+          points: (
+            body.aggregations.time.buckets as Array<{ key: number; a: { buckets: Buckets } }>
+          ).flatMap((t) =>
+            (body.aggregations.total.buckets as Buckets).map(({ key }) => ({
+              t: t.key,
+              action: key,
+              count: t.a.buckets.find((b) => b.key === key)?.doc_count ?? 0,
+            }))
+          ),
+        };
+        return response.ok({ body: out });
+      } catch (e) {
+        return response.customError({ statusCode: statusOf(e), body: { message: messageOf(e) } });
+      }
+    }
+  );
+
   router.get(
     {
       path: `${API_BASE}/sessions`,
@@ -579,6 +674,122 @@ export function defineRoutes(router: IRouter) {
 
   router.get(
     {
+      path: `${API_BASE}/diversity`,
+      validate: {
+        query: schema.object({
+          from: schema.string({ defaultValue: 'now-30d' }),
+          to: schema.string({ defaultValue: 'now' }),
+          event: eventSchema,
+        }),
+      },
+    },
+    async (context, request, response) => {
+      const os: OpenSearchClient = context.core.opensearch.client.asCurrentUser;
+      try {
+        return response.ok({
+          body: await diversity(os, await readIndices(os), request.query),
+        });
+      } catch (e) {
+        return response.customError({ statusCode: statusOf(e), body: { message: messageOf(e) } });
+      }
+    }
+  );
+
+  router.get(
+    {
+      path: `${API_BASE}/discovery`,
+      validate: {
+        query: schema.object({
+          from: schema.string({ defaultValue: 'now-30d' }),
+          to: schema.string({ defaultValue: 'now' }),
+          event: schema.string({ minLength: 1, maxLength: 200 }),
+        }),
+      },
+    },
+    async (context, request, response) => {
+      const os: OpenSearchClient = context.core.opensearch.client.asCurrentUser;
+      try {
+        return response.ok({
+          body: await discovery(os, await readIndices(os), request.query),
+        });
+      } catch (e) {
+        return response.customError({ statusCode: statusOf(e), body: { message: messageOf(e) } });
+      }
+    }
+  );
+
+  router.get(
+    { path: `${API_BASE}/collections`, validate: false },
+    async (context, request, response) => {
+      const os: OpenSearchClient = context.core.opensearch.client.asCurrentUser;
+      try {
+        const body: CollectionsResponse = {
+          names: (await readCollections(os)).items.map((c) => c.name),
+          active: (await readIndices(os)).collection,
+        };
+        return response.ok({ body });
+      } catch (e) {
+        return response.customError({ statusCode: statusOf(e), body: { message: messageOf(e) } });
+      }
+    }
+  );
+
+  // make a saved collection's indices the current ones
+  router.post(
+    {
+      path: `${API_BASE}/collections/{name}/use`,
+      validate: { params: schema.object({ name: schema.string({ maxLength: 100 }) }) },
+    },
+    async (context, request, response) => {
+      const os: OpenSearchClient = context.core.opensearch.client.asCurrentUser;
+      try {
+        const found = (await readCollections(os)).items.find((c) => c.name === request.params.name);
+        if (!found) return response.notFound({ body: { message: 'no such collection' } });
+        const body = { ...DEFAULT_INDICES, ...found.indices };
+        await os.index({ index: SETTINGS_INDEX, id: 'indices', body, refresh: 'wait_for' });
+        return response.ok({ body: { active: found.name } });
+      } catch (e) {
+        return response.customError({ statusCode: statusOf(e), body: { message: messageOf(e) } });
+      }
+    }
+  );
+
+  router.get(
+    {
+      path: `${API_BASE}/journeys`,
+      validate: {
+        query: schema.object({
+          from: schema.string({ defaultValue: 'now-30d' }),
+          to: schema.string({ defaultValue: 'now' }),
+          preset: schema.oneOf([schema.literal('search'), schema.literal('full')], {
+            defaultValue: 'search',
+          }),
+          mode: schema.oneOf(
+            [schema.literal('exact'), schema.literal('compressed'), schema.literal('abstract')],
+            { defaultValue: 'compressed' }
+          ),
+          cohort: schema.oneOf(
+            [schema.literal('all'), schema.literal('with'), schema.literal('without')],
+            { defaultValue: 'all' }
+          ),
+          conversion: eventSchema,
+          min_searches: schema.number({ defaultValue: 1, min: 0, max: 1000 }),
+          top: schema.number({ defaultValue: 20, min: 1, max: 500 }),
+        }),
+      },
+    },
+    async (context, request, response) => {
+      const os: OpenSearchClient = context.core.opensearch.client.asCurrentUser;
+      try {
+        return response.ok({ body: await journeys(os, await readIndices(os), request.query) });
+      } catch (e) {
+        return response.customError({ statusCode: statusOf(e), body: { message: messageOf(e) } });
+      }
+    }
+  );
+
+  router.get(
+    {
       path: `${API_BASE}/sessions/{id}`,
       validate: { params: schema.object({ id: schema.string() }) },
     },
@@ -592,8 +803,14 @@ export function defineRoutes(router: IRouter) {
           sort: [{ timestamp: 'asc' }],
           query: { term: { session_id: request.params.id } },
         };
-        const queries = await searchHits<SessionQueryDoc>(os, ix.queries, body);
         const events = await searchHits<SessionEvent>(os, ix.events, body);
+        const qids = [...new Set(events.hits.flatMap((h) => h._source.query_id ?? []))];
+        const queries = qids.length
+          ? await searchHits<SessionQueryDoc>(os, ix.queries, {
+              ...body,
+              query: { terms: { query_id: qids } },
+            })
+          : { total: { value: 0 }, hits: [] };
         const result: SessionDetailResponse = {
           session_id: request.params.id,
           truncated: queries.total.value > SESSION_DOCS || events.total.value > SESSION_DOCS,
@@ -840,7 +1057,7 @@ async function queryFrequencies(os: OpenSearchClient, ix: Indices, from: string,
 
 // shortcut: the event filter passes at most this many search ids (OpenSearch's default
 // index.max_terms_count); past it the list asks for a shorter time range. Upgrade to a
-// denormalized per-search action list on ubi_queries if that limit gets in the way.
+// denormalised per-search action list on ubi_queries if that limit gets in the way.
 const MAX_EVENT_SEARCHES = 65536;
 
 interface QueryIdAggs {
@@ -957,6 +1174,136 @@ async function sessionsWith(os: OpenSearchClient, index: string, query: object, 
   return ids;
 }
 
+/*
+ * The UBI spec puts session_id on events only: a search record joins its session through its
+ * events, which carry the same query_id. A session_id on a search record is not read.
+ */
+
+/** query_id -> session_id, from the events of these sessions. */
+async function querySessions(os: OpenSearchClient, ix: Indices, sessions: string[]) {
+  const qs: Record<string, string> = {};
+  let after: Record<string, string> | undefined;
+  do {
+    const { body }: { body: SessionIdAggs } = await os.search({
+      index: ix.events,
+      body: {
+        size: 0,
+        query: {
+          bool: {
+            filter: [{ terms: { session_id: sessions } }, { exists: { field: 'query_id' } }],
+          },
+        },
+        aggs: {
+          ids: {
+            composite: {
+              size: 10000,
+              sources: [
+                { q: { terms: { field: 'query_id' } } },
+                { id: { terms: { field: 'session_id' } } },
+              ],
+              ...(after ? { after } : {}),
+            },
+          },
+        },
+      },
+    });
+    const { buckets, after_key: next } = body.aggregations.ids;
+    for (const b of buckets) qs[(b.key as unknown as { q: string }).q] ??= b.key.id;
+    after = buckets.length ? next : undefined;
+  } while (after);
+  return qs;
+}
+
+/** Docs of these sessions: an event by its session_id, a search record by its query_id. */
+const inSessions = (sessions: string[], qids: string[]) => ({
+  bool: {
+    should: [
+      {
+        bool: {
+          filter: [{ terms: { session_id: sessions } }, { exists: { field: 'action_name' } }],
+        },
+      },
+      ...(qids.length ? [{ terms: { query_id: qids } }] : []),
+    ],
+    minimum_should_match: 1,
+  },
+});
+
+// a doc's session: an event's own session_id; a search record's through its query_id (null: none)
+const SESSION_KEY = `if (doc.containsKey('action_name') && doc['action_name'].size() > 0) {
+    return doc['session_id'].size() > 0 ? doc['session_id'].value : null;
+  }
+  return doc['query_id'].size() > 0 ? params.qs.get(doc['query_id'].value) : null;`;
+
+/** A terms aggregation with one bucket per listed session, search records joined. */
+const sessionTerms = (sessions: string[], qs: Record<string, string>) => ({
+  script: { source: SESSION_KEY, params: { qs } },
+  size: sessions.length,
+  shard_size: sessions.length, // every shard returns every listed session: exact numbers
+});
+
+/** A batch of sessions: the filter for their docs and the aggregation that splits them. */
+async function sessionBatch(os: OpenSearchClient, ix: Indices, sessions: string[]) {
+  const qs = await querySessions(os, ix, sessions);
+  return { filter: inSessions(sessions, Object.keys(qs)), terms: sessionTerms(sessions, qs) };
+}
+
+/** Sessions with at least `min` search records matching `query`, joined through their events. */
+async function searchSessions(os: OpenSearchClient, ix: Indices, query: object, min: number) {
+  const counts = new Map<string, number>();
+  let after: Record<string, string> | undefined;
+  do {
+    const { body }: { body: SessionIdAggs } = await os.search({
+      index: ix.queries,
+      body: {
+        size: 0,
+        query,
+        aggs: {
+          ids: {
+            composite: {
+              size: 10000,
+              sources: [{ id: { terms: { field: 'query_id' } } }],
+              ...(after ? { after } : {}),
+            },
+          },
+        },
+      },
+    });
+    const { buckets, after_key: next } = body.aggregations.ids;
+    const qids = buckets.map((b) => b.key.id);
+    if (qids.length) {
+      const { body: ev } = await os.search({
+        index: ix.events,
+        body: {
+          size: 0,
+          query: {
+            bool: { filter: [{ terms: { query_id: qids } }, { exists: { field: 'session_id' } }] },
+          },
+          aggs: {
+            q: {
+              terms: { field: 'query_id', size: qids.length },
+              aggs: { s: { terms: { field: 'session_id', size: 1 } } },
+            },
+          },
+        },
+      });
+      for (const e of ev.aggregations.q.buckets as Array<{
+        s: { buckets: Array<{ key: string }> };
+      }>) {
+        const id = e.s.buckets[0]?.key;
+        if (id) counts.set(id, (counts.get(id) ?? 0) + 1);
+      }
+    }
+    if (counts.size > MAX_EVENT_SEARCHES)
+      throw Object.assign(
+        new Error(`more than ${MAX_EVENT_SEARCHES} sessions match: shorten the time range`),
+        { statusCode: 400 }
+      );
+    after = buckets.length ? next : undefined;
+  } while (after);
+  return [...counts].filter(([, n]) => n >= min).map(([id]) => id);
+}
+
 /** Sessions with activity in the time range, newest first, from queries and events together. */
 async function listSessions(
   os: OpenSearchClient,
@@ -968,7 +1315,7 @@ async function listSessions(
   // only limits how many matching sessions are listed, not which ones are found
   const filter: object[] = [inRange];
   for (const ids of [
-    f.min_searches > 0 ? await sessionsWith(os, ix.queries, inRange, f.min_searches) : null,
+    f.min_searches > 0 ? await searchSessions(os, ix, inRange, f.min_searches) : null,
     f.event
       ? await sessionsWith(
           os,
@@ -983,7 +1330,7 @@ async function listSessions(
   // aggregation's per-shard candidates can miss part of a session's docs
   const index = `${ix.queries},${ix.events}`;
   const { body: picked }: { body: SessionPickAggs } = await os.search({
-    index,
+    index: ix.events, // sessions are the events'
     body: {
       size: 0,
       query: { bool: { filter } },
@@ -999,15 +1346,15 @@ async function listSessions(
   const sessions: SessionRow[] = [];
   for (let i = 0; i < ids.length; i += SESSION_BATCH) {
     const batch = ids.slice(i, i + SESSION_BATCH);
+    const of = await sessionBatch(os, ix, batch);
     const { body }: { body: SessionAggs } = await os.search({
       index,
       body: {
         size: 0,
-        query: { bool: { filter: [inRange, { terms: { session_id: batch } }] } },
+        query: { bool: { filter: [inRange, of.filter] } },
         aggs: {
           s: {
-            // every shard returns every listed session: the numbers are exact
-            terms: { field: 'session_id', size: batch.length, shard_size: batch.length },
+            terms: of.terms,
             aggs: {
               first: { min: { field: 'timestamp' } },
               last: { max: { field: 'timestamp' } },
@@ -1031,6 +1378,314 @@ async function listSessions(
       });
   }
   return { sessions, truncated: (picked.aggregations?.s.sum_other_doc_count ?? 0) > 0 };
+}
+
+// per session: its searches with a result list in time order (query_id breaks ties), each
+// against the session's earlier searches; runs in the cluster, so product ids never leave it
+const DIVERSITY_STEPS = {
+  scripted_metric: {
+    init_script: 'state.q = []',
+    map_script: `if (doc['query_response_hit_ids'].size() > 0) {
+        state.q.add([doc['timestamp'].value.toInstant().toEpochMilli(), doc['query_id'].value,
+          new ArrayList(doc['query_response_hit_ids'])]);
+      }`,
+    combine_script: 'return state.q',
+    reduce_script: `def all = []; for (s in states) { all.addAll(s); }
+      all.sort((a, b) -> a[0] == b[0] ? a[1].compareTo(b[1]) : Long.compare(a[0], b[0]));
+      def seen = new HashSet(); def prev = null; def out = [];
+      for (q in all) {
+        def cur = new HashSet(q[2]); def fresh = 0;
+        for (x in cur) { if (!seen.contains(x)) { fresh++; } }
+        def jac = null;
+        if (prev != null) {
+          def inter = new HashSet(cur); inter.retainAll(prev);
+          def uni = new HashSet(cur); uni.addAll(prev);
+          jac = uni.size() == 0 ? 0.0 : (double) inter.size() / uni.size();
+        }
+        out.add(['size': cur.size(), 'new': fresh, 'jaccard_prev': jac]);
+        seen.addAll(cur); prev = cur;
+      }
+      return out`,
+  },
+};
+
+/** Result diversity of the sessions with 2+ searches in a time range. */
+async function diversity(
+  os: OpenSearchClient,
+  ix: Indices,
+  f: { from: string; to: string; event: string }
+): Promise<DiversityResponse> {
+  const inRange = { range: { timestamp: { gte: f.from, lte: f.to } } };
+  // shortcut: sessionsWith refuses past 65536 sessions; batch the id scan to cover more
+  const ids = await searchSessions(os, ix, inRange, 2);
+  const sessions: Array<{ id: string; steps: DiversityStep[]; has: boolean }> = [];
+  for (let i = 0; i < ids.length; i += SESSION_BATCH) {
+    const batch = ids.slice(i, i + SESSION_BATCH);
+    const joined = await sessionBatch(os, ix, batch);
+    const of = { bool: { filter: [inRange, joined.filter] } };
+    const perSession = (aggs: object) => ({ s: { terms: joined.terms, aggs } });
+    const { body } = await os.search({
+      index: ix.queries,
+      body: { size: 0, query: of, aggs: perSession({ steps: DIVERSITY_STEPS }) },
+    });
+    const has = new Set<string>();
+    if (f.event) {
+      const { body: ev } = await os.search({
+        index: ix.events,
+        body: {
+          size: 0,
+          query: { bool: { filter: [...of.bool.filter, { term: { action_name: f.event } }] } },
+          aggs: perSession({}),
+        },
+      });
+      for (const b of ev.aggregations.s.buckets as Array<{ key: string }>) has.add(b.key);
+    }
+    for (const b of body.aggregations.s.buckets as Array<{
+      key: string;
+      steps: { value: DiversityStep[] };
+    }>)
+      sessions.push({ id: b.key, steps: b.steps.value, has: has.has(b.key) });
+  }
+  return diversityReport(sessions, f.event);
+}
+
+// per session: for each event (e.g. purchase) on a product, which of the session's earlier
+// searches first returned that product. Reads both indices: query docs carry the result list
+// (a field only the queries index maps), event docs the product id.
+const DISCOVERY_ROWS = {
+  scripted_metric: {
+    init_script: 'state.q = []; state.e = []',
+    map_script: `long ts = doc['timestamp'].value.toInstant().toEpochMilli();
+      if (doc.containsKey('query_response_hit_ids')) {
+        state.q.add([ts, doc['query_id'].size() > 0 ? doc['query_id'].value : '',
+          new ArrayList(doc['query_response_hit_ids'])]);
+      } else if (doc['event_attributes.object.object_id'].size() > 0) {
+        state.e.add([ts, doc['event_attributes.object.object_id'].value]);
+      }`,
+    combine_script: 'return state',
+    reduce_script: `def q = []; def e = [];
+      for (s in states) { q.addAll(s.q); e.addAll(s.e); }
+      q.sort((a, b) -> a[0] == b[0] ? a[1].compareTo(b[1]) : Long.compare(a[0], b[0]));
+      def out = [];
+      for (ev in e) {
+        int before = 0; def first = null; def ms = null;
+        for (s in q) {
+          if (s[0] >= ev[0]) { break; } // only strictly earlier searches
+          before++;
+          if (first == null && s[2].contains(ev[1])) { first = before; ms = ev[0] - s[0]; }
+        }
+        out.add(['before': before, 'first': first, 'ms': ms]);
+      }
+      return out`,
+  },
+};
+
+/** Where the products of an event (e.g. purchase) in a time range were first returned by search. */
+async function discovery(
+  os: OpenSearchClient,
+  ix: Indices,
+  f: { from: string; to: string; event: string }
+): Promise<DiscoveryResponse> {
+  const inRange = { range: { timestamp: { gte: f.from, lte: f.to } } };
+  const ids = await sessionsWith(
+    os,
+    ix.events,
+    { bool: { filter: [inRange, { term: { action_name: f.event } }] } },
+    1
+  );
+  const rows: DiscoveryRow[] = [];
+  for (let i = 0; i < ids.length; i += SESSION_BATCH) {
+    const batch = ids.slice(i, i + SESSION_BATCH);
+    const of = await sessionBatch(os, ix, batch);
+    const { body } = await os.search({
+      index: `${ix.queries},${ix.events}`,
+      body: {
+        size: 0,
+        query: {
+          bool: {
+            filter: [inRange, of.filter],
+            // the session's searches (no action_name) and its events of this action
+            should: [
+              { bool: { must_not: { exists: { field: 'action_name' } } } },
+              { term: { action_name: f.event } },
+            ],
+            minimum_should_match: 1,
+          },
+        },
+        aggs: {
+          s: {
+            terms: of.terms,
+            aggs: { rows: DISCOVERY_ROWS },
+          },
+        },
+      },
+    });
+    for (const b of body.aggregations.s.buckets as Array<{ rows: { value: DiscoveryRow[] } }>)
+      rows.push(...b.rows.value);
+  }
+  return discoveryReport(rows);
+}
+
+// per session: its actions in time order (timestamp, then action, then query_id: a tie-break, not
+// an observed order). Searches come from the queries index; copies of them in the events index
+// are left out. A click timed by its search (Coveo) joins a click group right after that search.
+const JOURNEY_SEQ = {
+  scripted_metric: {
+    init_script: 'state.d = []',
+    map_script: `long ts = doc['timestamp'].value.toInstant().toEpochMilli();
+      String q = doc['query_id'].size() > 0 ? doc['query_id'].value : '';
+      if (doc.containsKey('query_response_hit_ids')) {
+        state.d.add([ts, 'search', q, '', 'q']);
+      } else {
+        String o = doc.containsKey('event_attributes.timestamp_origin')
+          && doc['event_attributes.timestamp_origin'].size() > 0
+          ? doc['event_attributes.timestamp_origin'].value : '';
+        state.d.add([ts, doc['action_name'].size() > 0 ? doc['action_name'].value : '(none)', q, o, 'e']);
+      }`,
+    combine_script: 'return state.d',
+    reduce_script: `def d = []; for (s in states) { d.addAll(s); }
+      long start = Long.MAX_VALUE; for (x in d) { long t = (long) x[0]; if (t < start) { start = t; } }
+      def ex = [:]; def kept = []; def groups = [:]; boolean proxy = false;
+      for (x in d) {
+        String a = x[1];
+        if (x[4] == 'e' && a == 'search') { ex['search (copy of a query)'] = ex.getOrDefault('search (copy of a query)', 0) + 1; continue; }
+        if (!params.keep.contains(a)) { ex[a] = ex.getOrDefault(a, 0) + 1; continue; }
+        if (a == 'click' && x[3] == 'query_timestamp_proxy' && x[2] != '') {
+          groups[x[2]] = groups.getOrDefault(x[2], 0) + 1; proxy = true; continue;
+        }
+        kept.add(x);
+      }
+      kept.sort((a, b) -> a[0] != b[0] ? Long.compare(a[0], b[0])
+        : (a[1] != b[1] ? a[1].compareTo(b[1]) : a[2].compareTo(b[2])));
+      boolean tied = false; def seq = [];
+      for (int i = 0; i < kept.size(); i++) {
+        def x = kept.get(i);
+        if (i > 0 && kept.get(i - 1)[0] == x[0]) { tied = true; }
+        seq.add([x[1], 1]);
+        if (x[1] == 'search' && x[4] == 'q' && groups.containsKey(x[2])) { seq.add(['click', groups.remove(x[2])]); }
+      }
+      for (g in groups.values()) { ex['click (its search not in the session)'] = ex.getOrDefault('click (its search not in the session)', 0) + g; }
+      return ['start': start, 'tied': tied, 'proxy': proxy, 'seq': seq, 'ex': ex]`,
+  },
+};
+
+/** Conversion events in a range that no path can show: no session, and whether their search exists. */
+async function conversionCheck(
+  os: OpenSearchClient,
+  ix: Indices,
+  inRange: object,
+  action: string
+): Promise<ConversionCheck> {
+  const noSession = { bool: { must_not: { exists: { field: 'session_id' } } } };
+  const { body } = await os.search({
+    index: ix.events,
+    body: {
+      size: 0,
+      track_total_hits: true,
+      query: { bool: { filter: [inRange, { term: { action_name: action } }] } },
+      aggs: {
+        orphan: {
+          filter: noSession,
+          // shortcut: checks up to 10000 distinct query ids; enough for a warning
+          aggs: { q: { terms: { field: 'query_id', size: 10000 } } },
+        },
+      },
+    },
+  });
+  const qids = (body.aggregations.orphan.q.buckets as Array<{ key: string }>).map((b) => b.key);
+  let linked = 0;
+  if (qids.length) {
+    const { body: found } = await os.search({
+      index: ix.queries,
+      body: {
+        size: 0,
+        query: { terms: { query_id: qids } },
+        aggs: { q: { terms: { field: 'query_id', size: qids.length } } },
+      },
+    });
+    const hit = new Set((found.aggregations.q.buckets as Array<{ key: string }>).map((b) => b.key));
+    linked = (body.aggregations.orphan.q.buckets as Array<{ key: string; doc_count: number }>)
+      .filter((b) => hit.has(b.key))
+      .reduce((a, b) => a + b.doc_count, 0);
+  }
+  return {
+    total: body.hits.total.value,
+    no_session: body.aggregations.orphan.doc_count,
+    no_session_linked: linked,
+  };
+}
+
+/** Action paths of the sessions starting in a time range. */
+async function journeys(
+  os: OpenSearchClient,
+  ix: Indices,
+  f: {
+    from: string;
+    to: string;
+    preset: keyof typeof JOURNEY_PRESETS;
+    mode: 'exact' | 'compressed' | 'abstract';
+    cohort: JourneyCohort;
+    conversion: string;
+    min_searches: number;
+    top: number;
+  }
+): Promise<JourneyReport & { from_ms: number }> {
+  const index = `${ix.queries},${ix.events}`;
+  const inRange = { range: { timestamp: { gte: f.from, lte: f.to } } };
+  // sessions with activity in the range; those that started earlier are dropped once read whole
+  const ids = await sessionsWith(os, ix.events, inRange, 1);
+  const { body: first } = await os.search({
+    index,
+    body: { size: 0, query: inRange, aggs: { from: { min: { field: 'timestamp' } } } },
+  });
+  // the range's start as a time: the earliest doc in it is a safe lower bound for "starts in it"
+  const fromMs: number = first.aggregations.from.value ?? 0;
+  const raw: RawJourney[] = [];
+  for (let i = 0; i < ids.length; i += SESSION_BATCH) {
+    const batch = ids.slice(i, i + SESSION_BATCH);
+    const of = await sessionBatch(os, ix, batch);
+    const { body } = await os.search({
+      index,
+      body: {
+        size: 0,
+        query: of.filter, // whole sessions: never cut at the range's edge
+        aggs: {
+          s: {
+            terms: of.terms,
+            aggs: {
+              j: {
+                scripted_metric: {
+                  ...JOURNEY_SEQ.scripted_metric,
+                  params: {
+                    keep: [...JOURNEY_PRESETS[f.preset], ...(f.conversion ? [f.conversion] : [])],
+                  },
+                },
+              },
+            },
+          },
+        },
+      },
+    });
+    for (const b of body.aggregations.s.buckets as Array<{
+      key: string;
+      j: { value: Omit<RawJourney, 'id'> };
+    }>)
+      raw.push({ id: b.key, ...b.j.value });
+  }
+  return {
+    from_ms: fromMs,
+    ...(f.conversion
+      ? { conversion_check: await conversionCheck(os, ix, inRange, f.conversion) }
+      : {}),
+    ...journeyReport(raw, {
+      from: fromMs,
+      mode: f.mode,
+      cohort: f.cohort,
+      conversion: f.conversion,
+      min_searches: f.min_searches,
+      top: f.top,
+    }),
+  };
 }
 
 /** The segment of each query over the filters' time range, and the query clause for a segment. */
@@ -1144,7 +1799,7 @@ async function ensureJudgmentsIndex(os: OpenSearchClient, index: string) {
     });
 }
 
-/** Judges the pairs, one call per query, and stores every answer as an llm judgment. */
+/** Judges the pairs, one call per query, and stores every answer as an llm judgement. */
 async function judgePairs(
   os: OpenSearchClient,
   ix: Indices,
@@ -1204,7 +1859,7 @@ async function judgePairs(
     });
     if (written.errors) {
       result.failed += ids.length;
-      if (result.errors.length < 5) result.errors.push(`"${query}": storing the judgments failed`);
+      if (result.errors.length < 5) result.errors.push(`"${query}": storing the judgements failed`);
       continue;
     }
     ids.forEach((id, i) =>
@@ -1234,7 +1889,7 @@ async function explainLtr(
 ): Promise<LtrExplanationResponse> {
   const found = ltrRescoreOf(doc.query ?? '');
   if (!found) return { ltr: null };
-  // UBI doesn't store the index searched: the replay needs the configured catalog
+  // UBI doesn't store the index searched: the replay needs the configured catalogue
   if (!ix.docs_index) return { ltr: null, needs_docs_index: found.model };
   const { body: stored } = await os.transport.request({
     method: 'GET',
