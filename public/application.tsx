@@ -40,6 +40,7 @@ import {
   CoreStart,
   HttpStart,
   NotificationsStart,
+  ScopedHistory,
 } from '../../../src/core/public';
 import { SettingsModal } from './settings';
 import {
@@ -403,7 +404,18 @@ function SearchFlyout({
   );
 }
 
-function App({ http, notifications }: { http: HttpStart; notifications: NotificationsStart }) {
+/** The search whose panel is open, kept in the URL (?search=<query_id>) so it can be linked. */
+const searchInUrl = (search: string) => new URLSearchParams(search).get('search');
+
+function App({
+  http,
+  notifications,
+  history,
+}: {
+  http: HttpStart;
+  notifications: NotificationsStart;
+  history: ScopedHistory;
+}) {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [q, setQ] = useState('');
   const [qDraft, setQDraft] = useState(''); // typed; becomes q after a pause
@@ -442,7 +454,10 @@ function App({ http, notifications }: { http: HttpStart; notifications: Notifica
   const [data, setData] = useState<SearchListResponse | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [selected, setSelected] = useState<string | null>(null);
+  const [selected, setOpenSearch] = useState(searchInUrl(history.location.search));
+  useEffect(() => history.listen((loc) => setOpenSearch(searchInUrl(loc.search))), [history]);
+  const setSelected = (id: string | null) =>
+    history.push({ search: id ? `?search=${encodeURIComponent(id)}` : '' });
 
   const latest = useRef(0); // with search-as-you-type, only the newest request may set the list
   const load = useCallback(() => {
@@ -781,7 +796,10 @@ function App({ http, notifications }: { http: HttpStart; notifications: Notifica
   );
 }
 
-export const renderApp = ({ http, notifications }: CoreStart, { element }: AppMountParameters) => {
-  ReactDOM.render(<App http={http} notifications={notifications} />, element);
+export const renderApp = (
+  { http, notifications }: CoreStart,
+  { element, history }: AppMountParameters
+) => {
+  ReactDOM.render(<App http={http} notifications={notifications} history={history} />, element);
   return () => ReactDOM.unmountComponentAtNode(element);
 };
