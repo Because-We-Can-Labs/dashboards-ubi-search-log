@@ -61,6 +61,7 @@ import {
 import { httpErrorMessage } from './http_error';
 import { JudgeModal } from './judge_modal';
 import { LtrNote, ltrColumns, useLtr } from './ltr_explanation';
+import { ActionBadges } from './badges';
 
 /** OUI has no robot icon: a small one for the judge button. */
 const RobotIcon = (props: SVGProps<SVGSVGElement>) => (
@@ -213,24 +214,6 @@ function Grade({ j }: { j: JudgmentInfo | null }) {
   );
 }
 
-function ActionBadges({ actions }: { actions: Record<string, number> }) {
-  return (
-    <>
-      {Object.entries(actions)
-        .filter(([name]) => name !== 'click')
-        .map(([name, n]) => (
-          <EuiBadge
-            key={name}
-            color={name === 'purchase' ? 'accent' : 'primary'}
-            title={`${n} ${name} event${n > 1 ? 's' : ''} that came from this search`}
-          >
-            {name} {n > 1 ? `×${n}` : ''}
-          </EuiBadge>
-        ))}
-    </>
-  );
-}
-
 function SearchFlyout({
   http,
   queryId,
@@ -367,16 +350,7 @@ function SearchFlyout({
                   },
                   {
                     name: 'Events',
-                    render: (r: (typeof results)[number]) => (
-                      <>
-                        {r.actions.click ? (
-                          <EuiBadge color="secondary" title="The user clicked this result">
-                            click{r.actions.click > 1 ? ` ×${r.actions.click}` : ''}
-                          </EuiBadge>
-                        ) : null}
-                        <ActionBadges actions={r.actions} />
-                      </>
-                    ),
+                    render: (r: (typeof results)[number]) => <ActionBadges actions={r.actions} />,
                   },
                   ...(ltr.ltr ? ltrColumns<(typeof results)[number]>(ltr.ltr) : []),
                 ]}
@@ -592,8 +566,8 @@ function App({ http, notifications }: { http: HttpStart; notifications: Notifica
     {
       field: 'actions',
       name: head(
-        'Other events',
-        'Add-to-cart, purchase and other non-click events from this search.'
+        'Events',
+        'Every event from this search (same query_id): clicks, add-to-cart, purchases and others.'
       ),
       render: (a: Record<string, number>) => <ActionBadges actions={a} />,
     },
