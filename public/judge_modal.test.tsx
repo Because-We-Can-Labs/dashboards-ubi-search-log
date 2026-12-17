@@ -8,7 +8,14 @@ import { HttpStart } from '../../../src/core/public';
 import { JudgeRunResult } from '../common';
 import { JudgeModal } from './judge_modal';
 
-const FILTERS = { q: 'mag', client: '', segment: '' as const, from: 'now-30d', to: 'now' };
+const FILTERS = {
+  q: 'mag',
+  client: '',
+  segment: '' as const,
+  event: '',
+  from: 'now-30d',
+  to: 'now',
+};
 const COUNT = { pairs: 25, queries: 3, searches: 40, no_document: 2 };
 const run = (r: Partial<JudgeRunResult>): JudgeRunResult => ({
   judged: 0,

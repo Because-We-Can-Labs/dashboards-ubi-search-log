@@ -265,6 +265,7 @@ export interface SearchFilters {
   from: string;
   to: string;
   segment: Segment | ''; // '' = all
+  event: string; // action_name the search's own events must include; '' = any
 }
 
 export interface UnjudgedCount {

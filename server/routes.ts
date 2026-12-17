@@ -248,6 +248,8 @@ const segmentSchema = schema.oneOf(
   { defaultValue: '' }
 );
 
+const eventSchema = schema.string({ defaultValue: '', maxLength: 200 });
+
 interface FrequencyAggs {
   aggregations?: {
     q: { buckets: Array<{ key: string; doc_count: number }>; sum_other_doc_count: number };
@@ -497,6 +499,29 @@ export function defineRoutes(router: IRouter) {
     }
   );
 
+  // the action names of events tied to a search: the options of the list's event filter
+  router.get(
+    { path: `${API_BASE}/events/actions`, validate: false },
+    async (context, request, response) => {
+      const os: OpenSearchClient = context.core.opensearch.client.asCurrentUser;
+      try {
+        const { body }: { body: { aggregations: { a: { buckets: Array<{ key: string }> } } } } =
+          await os.search({
+            index: (await readIndices(os)).events,
+            body: {
+              size: 0,
+              // only actions tied to a search: others can never match the filter
+              query: { exists: { field: 'query_id' } },
+              aggs: { a: { terms: { field: 'action_name', size: 200 } } },
+            },
+          });
+        return response.ok({ body: body.aggregations.a.buckets.map((b) => b.key).sort() });
+      } catch (e) {
+        return response.customError({ statusCode: statusOf(e), body: { message: messageOf(e) } });
+      }
+    }
+  );
+
   // how many queries were searched how often, over a time range: the input for query segments
   router.get(
     {
@@ -531,6 +556,7 @@ export function defineRoutes(router: IRouter) {
           from: schema.string({ defaultValue: 'now-30d' }),
           to: schema.string({ defaultValue: 'now' }),
           segment: segmentSchema,
+          event: eventSchema,
           page: schema.number({ defaultValue: 0, min: 0 }),
           size: schema.number({ defaultValue: 50, min: 1, max: 500 }),
         }),
@@ -627,6 +653,7 @@ export function defineRoutes(router: IRouter) {
     from: schema.string({ defaultValue: 'now-30d' }),
     to: schema.string({ defaultValue: 'now' }),
     segment: segmentSchema,
+    event: eventSchema,
   };
 
   router.get(
@@ -724,6 +751,56 @@ async function queryFrequencies(os: OpenSearchClient, ix: Indices, from: string,
   };
 }
 
+// shortcut: the event filter passes at most this many search ids (OpenSearch's default
+// index.max_terms_count); past it the list asks for a shorter time range. Upgrade to a
+// denormalized per-search action list on ubi_queries if that limit gets in the way.
+const MAX_EVENT_SEARCHES = 65536;
+
+interface QueryIdAggs {
+  aggregations: {
+    ids: { buckets: Array<{ key: { id: string } }>; after_key?: Record<string, string> };
+  };
+}
+
+/** query_ids of the searches with an event of this action (events can't precede their search). */
+async function queryIdsWithEvent(os: OpenSearchClient, ix: Indices, action: string, from: string) {
+  const ids: string[] = [];
+  let after: Record<string, string> | undefined;
+  do {
+    const { body }: { body: QueryIdAggs } = await os.search({
+      index: ix.events,
+      body: {
+        size: 0,
+        query: {
+          bool: {
+            filter: [{ term: { action_name: action } }, { range: { timestamp: { gte: from } } }],
+          },
+        },
+        aggs: {
+          ids: {
+            composite: {
+              size: 10000,
+              sources: [{ id: { terms: { field: 'query_id' } } }],
+              ...(after ? { after } : {}),
+            },
+          },
+        },
+      },
+    });
+    const { buckets, after_key: next } = body.aggregations.ids;
+    for (const b of buckets) ids.push(b.key.id);
+    if (ids.length > MAX_EVENT_SEARCHES)
+      throw Object.assign(
+        new Error(
+          `more than ${MAX_EVENT_SEARCHES} searches have a ${action} event: shorten the time range`
+        ),
+        { statusCode: 400 }
+      );
+    after = buckets.length ? next : undefined;
+  } while (after);
+  return ids;
+}
+
 /** The segment of each query over the filters' time range, and the query clause for a segment. */
 async function segmentLookup(os: OpenSearchClient, ix: Indices, f: SearchFilters) {
   const { byQuery, counts } = await queryFrequencies(os, ix, f.from, f.to);
@@ -736,6 +813,8 @@ async function segmentLookup(os: OpenSearchClient, ix: Indices, f: SearchFilters
   if (f.segment === 'tail')
     mustNot.push({ terms: { user_query: [...inSegment('head'), ...inSegment('torso')] } });
   else if (f.segment) filter.push({ terms: { user_query: inSegment(f.segment) } });
+  if (f.event)
+    filter.push({ terms: { query_id: await queryIdsWithEvent(os, ix, f.event, f.from) } });
   return { of, query: { bool: { filter, must_not: mustNot } } };
 }
 

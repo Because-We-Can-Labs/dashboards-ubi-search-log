@@ -15,7 +15,8 @@ It does three things:
 One row per search from `ubi_queries`, joined with its `ubi_events`:
 
 - results, clicks, top and lowest click rank, reciprocal rank, and MRR for the page
-- filters by time range, query prefix and query segment (head / torso / tail, by share of traffic)
+- filters by time range, query prefix, query segment (head / torso / tail, by share of traffic)
+  and event (searches whose own events, by `query_id`, include an action such as `click`)
 - a detail panel per search: the results in the order shown, their relevance, clicks, carts
   and purchases, every event, and the query sent to OpenSearch
 

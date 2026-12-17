@@ -436,6 +436,8 @@ function App({ http, notifications }: { http: HttpStart; notifications: Notifica
   const [client, setClient] = useState('');
   const [clientDraft, setClientDraft] = useState(''); // typed, applied on Enter
   const [segment, setSegment] = useState<Segment | ''>('');
+  const [event, setEvent] = useState('');
+  const [actions, setActions] = useState<string[]>([]);
   const [range, setRange] = useState({ start: DEFAULT_GENERAL_SETTINGS.default_range, end: 'now' });
   const [page, setPage] = useState({ index: 0, size: DEFAULT_GENERAL_SETTINGS.page_size });
   const [cutoff, setCutoff] = useState(DEFAULT_GENERAL_SETTINGS.ndcg_cutoff);
@@ -458,6 +460,10 @@ function App({ http, notifications }: { http: HttpStart; notifications: Notifica
       })
       .catch(() => {}) // unreadable settings: keep the built-in defaults
       .finally(() => setReady(true));
+    http
+      .get<string[]>(`${API_BASE}/events/actions`)
+      .then(setActions)
+      .catch(() => {}); // no events index yet: the filter offers only "Any event"
   }, [http]);
   const [data, setData] = useState<SearchListResponse | null>(null);
   const [loading, setLoading] = useState(false);
@@ -476,6 +482,7 @@ function App({ http, notifications }: { http: HttpStart; notifications: Notifica
           q,
           client,
           segment,
+          event,
           from: range.start,
           to: range.end,
           page: page.index,
@@ -485,7 +492,7 @@ function App({ http, notifications }: { http: HttpStart; notifications: Notifica
       .then((d) => call === latest.current && setData(d))
       .catch((e) => call === latest.current && setError(httpErrorMessage(e)))
       .finally(() => call === latest.current && setLoading(false));
-  }, [http, q, client, segment, range, page, ready]);
+  }, [http, q, client, segment, event, range, page, ready]);
 
   // search as you type: apply the query 300 ms after the last keystroke
   useEffect(() => {
@@ -651,8 +658,8 @@ function App({ http, notifications }: { http: HttpStart; notifications: Notifica
           </EuiFlexItem>
         </EuiFlexGroup>
         <EuiSpacer />
-        <EuiFlexGroup>
-          <EuiFlexItem>
+        <EuiFlexGroup wrap>
+          <EuiFlexItem style={{ minWidth: 240 }}>
             <EuiFieldSearch
               placeholder="Query starts with…"
               value={qDraft}
@@ -682,6 +689,20 @@ function App({ http, notifications }: { http: HttpStart; notifications: Notifica
               ]}
               onChange={(e) => {
                 setSegment(e.target.value as Segment | '');
+                setPage((p) => ({ ...p, index: 0 }));
+              }}
+            />
+          </EuiFlexItem>
+          <EuiFlexItem grow={false}>
+            <EuiSelect
+              aria-label="Searches with this event"
+              value={event}
+              options={[
+                { value: '', text: 'Any event' },
+                ...actions.map((a) => ({ value: a, text: `Has ${a}` })),
+              ]}
+              onChange={(e) => {
+                setEvent(e.target.value);
                 setPage((p) => ({ ...p, index: 0 }));
               }}
             />
@@ -766,7 +787,7 @@ function App({ http, notifications }: { http: HttpStart; notifications: Notifica
         {judging && (
           <JudgeModal
             http={http}
-            filters={{ q, client, segment, from: range.start, to: range.end }}
+            filters={{ q, client, segment, event, from: range.start, to: range.end }}
             onClose={(judgedAny) => {
               setJudging(false);
               if (judgedAny) load(); // nDCG and Judged change
