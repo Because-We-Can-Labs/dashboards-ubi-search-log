@@ -13,8 +13,11 @@ shows them, but they do have a `session_id`.
 
 ## Decision
 
-A **Sessions** tab lists sessions newest first, from one terms aggregation on `session_id` over
-the queries and events indices together. Searches are the docs without `action_name`, i.e. the
+A **Sessions** tab lists sessions newest first, over the queries and events indices together.
+A first terms aggregation on `session_id` picks the newest sessions. A second one, restricted to
+those ids and run in batches of 1000 so it stays under `search.max_buckets`, computes their
+numbers. Every shard returns every listed session, so the numbers are exact; one aggregation would
+build them from each shard's top candidates and could miss part of a session. Searches are the docs without `action_name`, i.e. the
 query docs, so installations that log no `search` event still count them.
 
 Filters ("N+ searches", "has event X") first collect their session ids over the whole time range

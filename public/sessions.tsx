@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Criteria,
   EuiBadge,
@@ -89,7 +89,9 @@ export function SessionsView({
       .catch(() => {}); // no events index: only "Any event"
   }, [http]);
 
+  const latest = useRef(0); // only the newest request may set the list
   const load = useCallback(() => {
+    const call = ++latest.current;
     setLoading(true);
     setError(null);
     http
@@ -105,9 +107,9 @@ export function SessionsView({
           size: page.size,
         },
       })
-      .then(setData)
-      .catch((e) => setError(httpErrorMessage(e)))
-      .finally(() => setLoading(false));
+      .then((d) => call === latest.current && setData(d))
+      .catch((e) => call === latest.current && setError(httpErrorMessage(e)))
+      .finally(() => call === latest.current && setLoading(false));
   }, [http, range, minSearches, event, sort, page]);
   useEffect(load, [load]);
 
@@ -246,6 +248,7 @@ export function SessionsView({
       />
       {selected && (
         <SessionFlyout
+          key={selected}
           http={http}
           id={selected}
           onClose={() => setSelected(null)}

@@ -345,6 +345,14 @@ describe('sessionJourney', () => {
     expect(by.d.tied).toEqual([3]);
   });
 
+  it('counts result slots whose id could not be read', () => {
+    const s = sessionJourney(
+      [{ query_id: 'q', timestamp: 't', query_response_hit_ids: ['a', null] }],
+      []
+    ).searches[0];
+    expect([s.results, s.new_products]).toEqual([2, 1]);
+  });
+
   it('builds one timeline without the mirrored search event', () => {
     expect(j.timeline.map((t) => t.action)).toEqual([
       'search',

@@ -827,6 +827,7 @@ function App({
         )}
         {selected && (
           <SearchFlyout
+            key={selected} // a new id remounts: a late response for the previous one can't land
             http={http}
             queryId={selected}
             cutoff={cutoff}

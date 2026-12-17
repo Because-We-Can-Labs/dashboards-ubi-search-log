@@ -827,7 +827,8 @@ export function sessionJourney(queries: SessionQueryDoc[], events: SessionEvent[
       query_id: q.query_id,
       timestamp: q.timestamp,
       user_query: q.user_query ?? '',
-      results: hits ? hits.length : null,
+      // every slot: an id the UBI pipeline could not read is still a returned result
+      results: q.query_response_hit_ids ? q.query_response_hit_ids.length : null,
       clicks: clickCount(q.query_id),
       new_products: null,
       seen_before: null,
