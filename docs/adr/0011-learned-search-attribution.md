@@ -1,4 +1,4 @@
-# 12. Show learned search attribution read from an index
+# 11. Show learned search attribution read from an index
 
 Date: 2026-12-17
 Status: Proposed
@@ -57,4 +57,5 @@ Journeys tab already covers journey patterns.
   anyone can fill it with their own model or a simple heuristic.
 - Without the index the plugin works as before.
 - The per-query table groups by `user_query` joined from the queries index. Where every search has
-  the same placeholder text (the Coveo import, ADR 0011) only the by-class view is meaningful.
+  the same placeholder text (a dataset published without query text) only the by-class view is
+  meaningful.

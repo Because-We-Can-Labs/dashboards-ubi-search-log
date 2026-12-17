@@ -1,7 +1,7 @@
-# Plan: Attribution tab (ADR 0012)
+# Plan: Attribution tab (ADR 0011)
 
 The plugin reads the attribution index described in
-[ADR 0012](../adr/0012-learned-search-attribution.md) and shows it. It never computes credit.
+[ADR 0011](../adr/0011-learned-search-attribution.md) and shows it. It never computes credit.
 Each step is one pull request, shippable on its own.
 
 ## 0. Before starting
@@ -47,7 +47,7 @@ Each step is one pull request, shippable on its own.
   rather than building a join cache here.
 - Columns: query, searches, last-search credit, learned credit, difference. Sort by difference.
 - Each row links to the search list filtered to that query (`public/links.ts`).
-- When every query has the same text (the Coveo import) the table has one row: show the note from
+- When every query has the same text (a dataset without query text) the table has one row: show the note from
   the ADR instead.
 
 ## 4. Session panel
@@ -61,7 +61,7 @@ Each step is one pull request, shippable on its own.
 ## 5. Docs
 
 - README: the tab, the index contract, a screenshot in `docs/images`.
-- ADR 0012 status → Accepted when step 2 merges.
+- ADR 0011 status → Accepted when step 2 merges.
 
 ## Not in this plan
 
