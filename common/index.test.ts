@@ -14,6 +14,7 @@ import {
   ltrRescoreOf,
   mean,
   meanReciprocalRank,
+  median,
   ndcg,
   readGrades,
   readJevAnswers,
@@ -21,6 +22,7 @@ import {
   sourceValue,
   segmentSummaries,
   segmentThresholds,
+  sessionJourney,
   toRelevance,
   validateGeneralSettings,
   validateIndices,
@@ -295,5 +297,73 @@ describe('sourceValue', () => {
     expect(sourceValue({ product: { id: 'p1' } }, 'constructor')).toBeUndefined();
     expect(sourceValue({ product: { id: 'p1' } }, 'toString.name')).toBeUndefined();
     expect(sourceValue({ product: { toString: 'own' } }, 'product.toString')).toBe('own');
+  });
+});
+
+describe('sessionJourney', () => {
+  const q = (id: string, ts: string, hits?: string[]) => ({
+    query_id: id,
+    timestamp: `2019-01-01T00:00:0${ts}.000Z`,
+    user_query: id,
+    query_response_hit_ids: hits,
+  });
+  const ev = (action: string, ts: string, object?: string, queryId?: string, proxy = false) => ({
+    action_name: action,
+    timestamp: `2019-01-01T00:00:0${ts}.000Z`,
+    query_id: queryId,
+    event_attributes: {
+      ...(object ? { object: { object_id: object } } : {}),
+      ...(proxy ? { timestamp_origin: 'query_timestamp_proxy' } : {}),
+    },
+  });
+  const queries = [q('q1', '1', ['a', 'b', 'c']), q('q2', '3'), q('q3', '5', ['b', 'c', 'd'])];
+  const events = [
+    ev('search', '1', undefined, 'q1'), // mirror of q1: not repeated in the timeline
+    ev('click', '1', 'b', 'q1', true),
+    ev('product_view', '2', 'b'),
+    ev('purchase', '6', 'c'),
+    ev('purchase', '6', 'x'),
+    ev('purchase', '5', 'd'),
+  ];
+  const j = sessionJourney(queries, events);
+
+  it('counts what each search adds', () => {
+    expect(j.searches.map((s) => [s.results, s.clicks, s.new_products, s.seen_before])).toEqual([
+      [3, 1, 3, 0],
+      [null, 0, null, null], // no result list stored: unknown, not zero
+      [3, 0, 1, 2],
+    ]);
+    expect(j.searches[2].overlap_previous).toBe(0.5); // compared with q1: q2 has no list
+    expect(j.distinct_returned).toBe(4);
+  });
+
+  it('finds the searches before each purchase, and leaves ties open', () => {
+    const by = Object.fromEntries(j.purchases.map((p) => [p.object_id, p]));
+    expect([by.c.first_returned, by.c.last_returned]).toEqual([1, 3]);
+    expect(by.x.first_returned).toBeNull();
+    expect(by.d.first_returned).toBeNull(); // q3 has the same millisecond
+    expect(by.d.tied).toEqual([3]);
+  });
+
+  it('builds one timeline without the mirrored search event', () => {
+    expect(j.timeline.map((t) => t.action)).toEqual([
+      'search',
+      'click',
+      'product_view',
+      'search',
+      'search',
+      'purchase',
+      'purchase',
+      'purchase',
+    ]);
+    expect(j.timeline[1]).toMatchObject({ search: 1, proxy_time: true });
+  });
+});
+
+describe('median', () => {
+  it('takes the middle value, or the mean of the middle two', () => {
+    expect(median([])).toBeNull();
+    expect(median([5, 1, 3])).toBe(3);
+    expect(median([4, 1, 3, 2])).toBe(2.5);
   });
 });

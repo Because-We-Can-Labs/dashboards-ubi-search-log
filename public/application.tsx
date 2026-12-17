@@ -30,6 +30,8 @@ import {
   EuiSpacer,
   EuiStat,
   EuiSuperDatePicker,
+  EuiTab,
+  EuiTabs,
   EuiText,
   EuiTextColor,
   EuiTitle,
@@ -63,6 +65,7 @@ import { httpErrorMessage } from './http_error';
 import { JudgeModal } from './judge_modal';
 import { LtrNote, ltrColumns, useLtr } from './ltr_explanation';
 import { ActionBadges } from './badges';
+import { SessionsView } from './sessions';
 
 /** OUI has no robot icon: a small one for the judge button. */
 const RobotIcon = (props: SVGProps<SVGSVGElement>) => (
@@ -404,8 +407,23 @@ function SearchFlyout({
   );
 }
 
-/** The search whose panel is open, kept in the URL (?search=<query_id>) so it can be linked. */
-const searchInUrl = (search: string) => new URLSearchParams(search).get('search');
+/**
+ * What is open, kept in the URL so it can be linked: ?search=<query_id> (a search's panel),
+ * ?view=sessions (the Sessions tab) and ?view=sessions&session=<session_id> (a session's panel).
+ */
+const urlState = (search: string) => {
+  const p = new URLSearchParams(search);
+  const session = p.get('session');
+  return {
+    search: p.get('search'),
+    session,
+    view: session || p.get('view') === 'sessions' ? ('sessions' as const) : ('searches' as const),
+  };
+};
+const urlOf = (view: 'searches' | 'sessions', session?: string | null) =>
+  view === 'searches'
+    ? ''
+    : `?view=sessions${session ? `&session=${encodeURIComponent(session)}` : ''}`;
 
 function App({
   http,
@@ -422,6 +440,7 @@ function App({
   const [client, setClient] = useState('');
   const [clientDraft, setClientDraft] = useState(''); // typed, applied on Enter
   const [segment, setSegment] = useState<Segment | ''>('');
+  const [defaultRange, setDefaultRange] = useState(DEFAULT_GENERAL_SETTINGS.default_range);
   const [event, setEvent] = useState('');
   const [actions, setActions] = useState<string[]>([]);
   const [range, setRange] = useState({ start: DEFAULT_GENERAL_SETTINGS.default_range, end: 'now' });
@@ -433,6 +452,7 @@ function App({
 
   const applyGeneral = (g: GeneralSettings) => {
     setRange({ start: g.default_range, end: 'now' });
+    setDefaultRange(g.default_range);
     setPage({ index: 0, size: g.page_size });
     setCutoff(g.ndcg_cutoff);
   };
@@ -454,10 +474,13 @@ function App({
   const [data, setData] = useState<SearchListResponse | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [selected, setOpenSearch] = useState(searchInUrl(history.location.search));
-  useEffect(() => history.listen((loc) => setOpenSearch(searchInUrl(loc.search))), [history]);
+  const [url, setUrl] = useState(urlState(history.location.search));
+  useEffect(() => history.listen((loc) => setUrl(urlState(loc.search))), [history]);
+  const { view, search: selected, session } = url;
+  const setView = (v: 'searches' | 'sessions') => history.push({ search: urlOf(v) });
   const setSelected = (id: string | null) =>
     history.push({ search: id ? `?search=${encodeURIComponent(id)}` : '' });
+  const setSession = (id: string | null) => history.push({ search: urlOf('sessions', id) });
 
   const latest = useRef(0); // with search-as-you-type, only the newest request may set the list
   const load = useCallback(() => {
@@ -646,121 +669,140 @@ function App({
             </EuiFlexGroup>
           </EuiFlexItem>
         </EuiFlexGroup>
+        <EuiTabs>
+          {(['searches', 'sessions'] as const).map((v) => (
+            <EuiTab key={v} isSelected={view === v} onClick={() => setView(v)}>
+              {v === 'searches' ? 'Searches' : 'Sessions'}
+            </EuiTab>
+          ))}
+        </EuiTabs>
         <EuiSpacer />
-        <EuiFlexGroup wrap>
-          <EuiFlexItem style={{ minWidth: 240 }}>
-            <EuiFieldSearch
-              placeholder="Query starts with…"
-              value={qDraft}
-              onChange={(e) => setQDraft(e.target.value)}
-              aria-label="Query starts with"
-              fullWidth
-            />
-          </EuiFlexItem>
-          <EuiFlexItem grow={false}>
-            <EuiFieldSearch
-              placeholder="User (client_id)"
-              value={clientDraft}
-              onChange={(e) => setClientDraft(e.target.value)}
-              onSearch={(v) => {
-                setClient(v);
-                setPage((p) => ({ ...p, index: 0 }));
-              }}
-            />
-          </EuiFlexItem>
-          <EuiFlexItem grow={false}>
-            <EuiSelect
-              aria-label="Query segment"
-              value={segment}
-              options={[
-                { value: '', text: 'All segments' },
-                ...SEGMENTS.map((x) => ({ value: x, text: x[0].toUpperCase() + x.slice(1) })),
-              ]}
-              onChange={(e) => {
-                setSegment(e.target.value as Segment | '');
-                setPage((p) => ({ ...p, index: 0 }));
-              }}
-            />
-          </EuiFlexItem>
-          <EuiFlexItem grow={false}>
-            <EuiSelect
-              aria-label="Searches with this event"
-              value={event}
-              options={[
-                { value: '', text: 'Any event' },
-                ...actions.map((a) => ({ value: a, text: `Has ${a}` })),
-              ]}
-              onChange={(e) => {
-                setEvent(e.target.value);
-                setPage((p) => ({ ...p, index: 0 }));
-              }}
-            />
-          </EuiFlexItem>
-          <EuiFlexItem grow={false}>
-            <EuiSuperDatePicker
-              start={range.start}
-              end={range.end}
-              onTimeChange={({ start, end }) => {
-                setRange({ start, end });
-                setPage((p) => ({ ...p, index: 0 }));
-              }}
-              onRefresh={load}
-              isLoading={loading}
-            />
-          </EuiFlexItem>
-        </EuiFlexGroup>
-        <EuiSpacer />
-        {error && <EuiCallOut color="danger" title={error} />}
-        {data && (
-          <EuiFlexGroup>
-            <EuiFlexItem grow={false}>
-              <EuiStat title={data.total} description="Searches" titleSize="s" />
-            </EuiFlexItem>
-            <EuiFlexItem grow={false}>
-              <EuiStat
-                title={
-                  <Metric
-                    value={data.page_mrr}
-                    about="MRR over the searches listed on this page; a search nobody clicked adds 0."
-                    whenEmpty="This page lists no searches."
+        {view === 'sessions' ? (
+          <SessionsView
+            http={http}
+            defaultRange={defaultRange}
+            selected={session}
+            onSelect={setSession}
+            onOpenSearch={setSelected}
+          />
+        ) : (
+          <>
+            <EuiFlexGroup wrap>
+              <EuiFlexItem style={{ minWidth: 240 }}>
+                <EuiFieldSearch
+                  placeholder="Query starts with…"
+                  value={qDraft}
+                  onChange={(e) => setQDraft(e.target.value)}
+                  aria-label="Query starts with"
+                  fullWidth
+                />
+              </EuiFlexItem>
+              <EuiFlexItem grow={false}>
+                <EuiFieldSearch
+                  placeholder="User (client_id)"
+                  value={clientDraft}
+                  onChange={(e) => setClientDraft(e.target.value)}
+                  onSearch={(v) => {
+                    setClient(v);
+                    setPage((p) => ({ ...p, index: 0 }));
+                  }}
+                />
+              </EuiFlexItem>
+              <EuiFlexItem grow={false}>
+                <EuiSelect
+                  aria-label="Query segment"
+                  value={segment}
+                  options={[
+                    { value: '', text: 'All segments' },
+                    ...SEGMENTS.map((x) => ({ value: x, text: x[0].toUpperCase() + x.slice(1) })),
+                  ]}
+                  onChange={(e) => {
+                    setSegment(e.target.value as Segment | '');
+                    setPage((p) => ({ ...p, index: 0 }));
+                  }}
+                />
+              </EuiFlexItem>
+              <EuiFlexItem grow={false}>
+                <EuiSelect
+                  aria-label="Searches with this event"
+                  value={event}
+                  options={[
+                    { value: '', text: 'Any event' },
+                    ...actions.map((a) => ({ value: a, text: `Has ${a}` })),
+                  ]}
+                  onChange={(e) => {
+                    setEvent(e.target.value);
+                    setPage((p) => ({ ...p, index: 0 }));
+                  }}
+                />
+              </EuiFlexItem>
+              <EuiFlexItem grow={false}>
+                <EuiSuperDatePicker
+                  start={range.start}
+                  end={range.end}
+                  onTimeChange={({ start, end }) => {
+                    setRange({ start, end });
+                    setPage((p) => ({ ...p, index: 0 }));
+                  }}
+                  onRefresh={load}
+                  isLoading={loading}
+                />
+              </EuiFlexItem>
+            </EuiFlexGroup>
+            <EuiSpacer />
+            {error && <EuiCallOut color="danger" title={error} />}
+            {data && (
+              <EuiFlexGroup>
+                <EuiFlexItem grow={false}>
+                  <EuiStat title={data.total} description="Searches" titleSize="s" />
+                </EuiFlexItem>
+                <EuiFlexItem grow={false}>
+                  <EuiStat
+                    title={
+                      <Metric
+                        value={data.page_mrr}
+                        about="MRR over the searches listed on this page; a search nobody clicked adds 0."
+                        whenEmpty="This page lists no searches."
+                      />
+                    }
+                    description="MRR (this page)"
+                    titleSize="s"
                   />
-                }
-                description="MRR (this page)"
-                titleSize="s"
-              />
-            </EuiFlexItem>
-            <EuiFlexItem grow={false}>
-              <EuiStat
-                title={
-                  <Metric
-                    value={data.page_ndcg}
-                    about="Average nDCG over the searches on this page that have one."
-                    whenEmpty="No search on this page has a positive relevance label."
+                </EuiFlexItem>
+                <EuiFlexItem grow={false}>
+                  <EuiStat
+                    title={
+                      <Metric
+                        value={data.page_ndcg}
+                        about="Average nDCG over the searches on this page that have one."
+                        whenEmpty="No search on this page has a positive relevance label."
+                      />
+                    }
+                    description={`nDCG@${cutoff} (this page)`}
+                    titleSize="s"
                   />
-                }
-                description={`nDCG@${cutoff} (this page)`}
-                titleSize="s"
-              />
-            </EuiFlexItem>
-          </EuiFlexGroup>
+                </EuiFlexItem>
+              </EuiFlexGroup>
+            )}
+            <EuiSpacer />
+            <EuiBasicTable
+              tableCaption="Searches recorded by UBI"
+              items={data?.searches ?? []}
+              columns={columns}
+              loading={loading}
+              noItemsMessage={loading ? 'Loading…' : 'No searches in ubi_queries for these filters'}
+              pagination={{
+                pageIndex: page.index,
+                pageSize: page.size,
+                totalItemCount: Math.min(data?.total ?? 0, 10000), // from+size is capped at 10k
+                pageSizeOptions: [...PAGE_SIZES],
+              }}
+              onChange={({ page: p }: Criteria<SearchRow>) =>
+                p && setPage({ index: p.index, size: p.size })
+              }
+            />
+          </>
         )}
-        <EuiSpacer />
-        <EuiBasicTable
-          tableCaption="Searches recorded by UBI"
-          items={data?.searches ?? []}
-          columns={columns}
-          loading={loading}
-          noItemsMessage={loading ? 'Loading…' : 'No searches in ubi_queries for these filters'}
-          pagination={{
-            pageIndex: page.index,
-            pageSize: page.size,
-            totalItemCount: Math.min(data?.total ?? 0, 10000), // from+size is capped at 10k
-            pageSizeOptions: [...PAGE_SIZES],
-          }}
-          onChange={({ page: p }: Criteria<SearchRow>) =>
-            p && setPage({ index: p.index, size: p.size })
-          }
-        />
         {settingsOpen && (
           <SettingsModal
             http={http}

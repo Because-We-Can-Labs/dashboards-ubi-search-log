@@ -22,6 +22,18 @@ One row per search from `ubi_queries`, joined with its `ubi_events`:
 
 ![Search log](docs/images/search-log.png)
 
+### Sessions
+
+The **Sessions** tab groups searches and events by UBI's `session_id`, newest first. Filter by the
+number of searches and by an event anywhere in the session (for example "Has purchase"). A
+session's panel shows its totals (searches, distinct products returned, purchases, and purchases
+an earlier search had returned) and one timeline of its searches and events, each search linked
+to its own panel.
+
+Searches are counted from the queries index, so installations that log no `search` event still
+get them. `session_id` is optional in UBI: without it this tab stays empty. See
+[ADR 10](docs/adr/0010-sessions-view.md).
+
 ## 2. Judgments and metrics
 
 Each search gets nDCG@k (k defaults to 10, set in Settings → General) against the judgments in
